@@ -32,6 +32,13 @@ export interface ConnectTarget {
   requireTLS: boolean;
 }
 
+/** İzin listesi boşsa her genel sunucu; doluysa yalnız listedeki alan adı veya alt alan adları. */
+export function hostAllowed(host: string, allowlist: string[] | undefined): boolean {
+  if (!allowlist || allowlist.length === 0) return true;
+  const h = host.toLowerCase().replace(/\.$/, '');
+  return allowlist.some((d) => h === d || h.endsWith(`.${d}`));
+}
+
 export function normalizeHost(raw: string): string {
   return raw.trim().toLowerCase().replace(/\.$/, '');
 }

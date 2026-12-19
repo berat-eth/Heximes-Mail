@@ -740,31 +740,68 @@ describe('Heximes Mail API', () => {
       const armored = '-----BEGIN PGP MESSAGE-----\n\nwV4DAAAAAAAAAAASAQdA\n-----END PGP MESSAGE-----\n';
       const mixed = await app.inject({
         method: 'POST',
-        url: '/api/send',
+        url: '/api/send-encrypted',
         headers: mutHeaders(info),
         payload: { mode: 'new', to: [{ email: 'a@example.com' }], subject: 'Şifreli', html: '<p>sızıntı</p>', text: 'sızıntı', encrypted: armored },
       });
       expect(mixed.statusCode).toBe(400);
       const bad = await app.inject({
         method: 'POST',
-        url: '/api/send',
+        url: '/api/send-encrypted',
         headers: mutHeaders(info),
         payload: { mode: 'new', to: [{ email: 'a@example.com' }], subject: 'Şifreli', encrypted: 'düz metin' },
       });
       expect(bad.statusCode).toBe(400);
       const ok = await app.inject({
         method: 'POST',
-        url: '/api/send',
+        url: '/api/send-encrypted',
         headers: mutHeaders(info),
         payload: { mode: 'new', to: [{ email: 'a@example.com' }], subject: 'Şifreli konu', encrypted: armored },
       });
       expect(ok.statusCode, ok.body).toBe(200);
+      // Şifreli parça normal uçtan gönderilemez; normal uç büyük gövde kabul etmez.
+      const wrongRoute = await app.inject({
+        method: 'POST',
+        url: '/api/send',
+        headers: mutHeaders(info),
+        payload: { mode: 'new', to: [{ email: 'a@example.com' }], subject: 'x', encrypted: armored },
+      });
+      expect(wrongRoute.statusCode).toBe(400);
+      const big = await app.inject({
+        method: 'POST',
+        url: '/api/send',
+        headers: { ...mutHeaders(info), 'content-type': 'application/json' },
+        payload: JSON.stringify({ mode: 'new', to: [{ email: 'a@example.com' }], subject: 'x', text: 'a'.repeat(7 * 1024 * 1024) }),
+      });
+      expect(big.statusCode).toBe(413);
       await sleep(220);
       const sent = await app.inject({ method: 'GET', url: '/api/conversations?folder=sent&limit=100', headers: { cookie: info.cookie } });
       const item = (sent.json().items as { subject: string; latest: { id: string } }[]).find((c) => c.subject === 'Şifreli konu');
       const detail = await app.inject({ method: 'GET', url: `/api/messages/${encodeURIComponent(item!.latest.id)}`, headers: { cookie: info.cookie } });
       expect(detail.json().text).toContain('-----BEGIN PGP MESSAGE-----');
       expect(detail.json().html ?? '').toBe('');
+    });
+  });
+
+  describe('kötüye kullanım sınırları', () => {
+    it('anahtar aramasında istek başına üst sınır uygular', async () => {
+      const emails = Array.from({ length: 21 }, (_, i) => `kisi${i}@ornek.invalid`);
+      const res = await app.inject({ method: 'POST', url: '/api/pgp/lookup', headers: mutHeaders(info), payload: { emails } });
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('bir IP kendi denemeleriyle başka IPden gelen girişi kilitleyemez', async () => {
+      const attempt = (ip: string, password: string) =>
+        app.inject({
+          method: 'POST',
+          url: '/api/auth/login',
+          headers: { 'x-requested-with': 'heximes-posta' },
+          payload: { email: 'destek@yesilvadi.com', password },
+          remoteAddress: ip,
+        });
+      for (let i = 0; i < 8; i += 1) await attempt('203.0.113.9', 'yanlis-sifre');
+      expect((await attempt('203.0.113.9', 'yanlis-sifre')).statusCode).toBe(429);
+      expect((await attempt('198.51.100.7', 'demo1234')).statusCode).toBe(200);
     });
   });
 });

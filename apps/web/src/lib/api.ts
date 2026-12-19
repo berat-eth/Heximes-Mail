@@ -145,7 +145,7 @@ export const api = {
   saveDraft: (draft: DraftInput) => request<{ id: string }>('POST', '/drafts', draft),
   deleteDraft: (id: string) => request<{ ok: true }>('DELETE', `/drafts/${encodeURIComponent(id)}`),
   send: (input: SendInput) =>
-    request<{ id: string; sendAt: number; undoMs: number }>('POST', '/send', input),
+    request<{ id: string; sendAt: number; undoMs: number }>('POST', input.encrypted ? '/send-encrypted' : '/send', input),
   cancelSend: (id: string) => request<{ ok: true }>('POST', `/sends/${encodeURIComponent(id)}/cancel`, {}),
   contacts: (q: string) =>
     request<{ items: Address[] }>('GET', `/contacts?q=${encodeURIComponent(q)}`),

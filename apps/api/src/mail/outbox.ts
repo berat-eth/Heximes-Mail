@@ -64,6 +64,14 @@ export class Outbox {
     return { id, sendAt: job.sendAt };
   }
 
+  /** Kullanıcının kuyrukta bekleyen/gönderilmekte olan iş sayısı (bellek koruması için). */
+  countFor(email: string): number {
+    const key = email.trim().toLowerCase();
+    let n = 0;
+    for (const job of this.jobs.values()) if (job.email === key) n += 1;
+    return n;
+  }
+
   cancel(email: string, id: string): CancelResult {
     const job = this.jobs.get(id);
     if (!job) return 'not-found';

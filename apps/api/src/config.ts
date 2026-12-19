@@ -35,6 +35,7 @@ const EnvSchema = z.object({
   CRED_KEY: z.string().default(''),
   TRUST_PROXY: boolStr.default(false),
   ALLOW_CUSTOM_SERVERS: boolStr.default(true),
+  CUSTOM_SERVER_ALLOWLIST: z.string().default(''),
 });
 
 export interface AppConfig {
@@ -53,6 +54,8 @@ export interface AppConfig {
   trustProxy: boolean;
   /** Kullanıcılar giriş ekranında kendi IMAP/SMTP sunucularını girebilir mi? */
   allowCustomServers: boolean;
+  /** Boş değilse özel sunucu yalnız bu alan adları (ve alt alan adları) olabilir. */
+  customServerAllowlist?: string[];
 }
 
 const ENV_KEYS = EnvSchema.keyof().options as string[];
@@ -94,6 +97,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     credKey: e.CRED_KEY.trim(),
     trustProxy: e.TRUST_PROXY,
     allowCustomServers: e.ALLOW_CUSTOM_SERVERS,
+    customServerAllowlist: e.CUSTOM_SERVER_ALLOWLIST.split(',')
+      .map((d) => d.trim().toLowerCase().replace(/^\*?\./, ''))
+      .filter(Boolean),
   };
 
   if (!config.allowCustomServers && (!config.imap.host || !config.smtp.host)) {

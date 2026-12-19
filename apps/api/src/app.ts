@@ -21,6 +21,7 @@ import {
   validateOutbound,
   type Address,
   type AttachmentMeta,
+  type PgpKeySource,
   type AccountCredentials,
   type CommerceProvider,
   type MailServerSettings,
@@ -40,7 +41,7 @@ import {
 import { loadConfig, type AppConfig } from './config';
 import { randomToken, safeEqual, sha256Hex } from './lib/crypto';
 import { KeyError, MAX_ARMORED_KEY, discoverPublicKey, parsePublicKey, validateOwnKeyPair } from './lib/pgp-keys';
-import { normalizeHost, settingsProblem } from './lib/server-guard';
+import { hostAllowed, normalizeHost, settingsProblem } from './lib/server-guard';
 import { AppError, MailError, errors } from './lib/errors';
 import { PREVIEW_MIME, sniffPreview } from './lib/preview';
 import { createMailProvider } from './mail/factory';
@@ -52,6 +53,13 @@ export const SESSION_COOKIE = '__Host-hp_session';
 const CSRF_HEADER_VALUE = 'heximes-posta';
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_ACCOUNT_LIMIT = 8;
+const MAX_PENDING_SENDS = 10;
+const MAX_PENDING_ENCRYPTED = 3;
+const LOGIN_ACCOUNT_GLOBAL_LIMIT = 40;
+const PGP_LOOKUP_MAX_PER_REQUEST = 20;
+const PGP_LOOKUP_LIMIT = 120;
+const PGP_LOOKUP_WINDOW_MS = 10 * 60 * 1000;
+const PGP_LOOKUP_CONCURRENCY = 4;
 const LOGIN_IP_LIMIT = 25;
 const MEDIA_TTL_MS = 10 * 60 * 1000;
 const UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
@@ -336,6 +344,8 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     reply.header('Referrer-Policy', 'no-referrer');
     reply.header('X-Frame-Options', 'DENY');
     reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    // Üretimde tarayıcı siteye yalnız HTTPS ile bağlansın (oturum çerezi de Secure).
+    if (config.nodeEnv === 'production') reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     const ct = String(reply.getHeader('content-type') ?? '');
     if (ct.includes('text/html')) {
       if (!reply.getHeader('content-security-policy')) reply.header('Content-Security-Policy', APP_CSP);
@@ -563,10 +573,15 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   app.post('/api/auth/login', async (request, reply) => {
     const body = loginSchema.parse(request.body ?? {});
     const email = normalizeEmail(body.email);
-    const acctKey = `acct:${email}`;
-    const ipKey = `ip:${request.ip || 'bilinmeyen'}`;
+    const ip = request.ip || 'bilinmeyen';
+    // Hesap kilidi IP'ye bağlıdır: başkası kendi adresinden yanlış şifre deneyerek bir hesabı kilitleyemez.
+    // Dağıtık denemelere karşı hesap başına daha yüksek genel bir tavan da vardır.
+    const acctKey = `acct-ip:${email}|${ip}`;
+    const acctGlobalKey = `acct:${email}`;
+    const ipKey = `ip:${ip}`;
     const wait = Math.max(
       stores.rateLimit.retryAfterSeconds(acctKey, LOGIN_ACCOUNT_LIMIT, LOGIN_WINDOW_MS),
+      stores.rateLimit.retryAfterSeconds(acctGlobalKey, LOGIN_ACCOUNT_GLOBAL_LIMIT, LOGIN_WINDOW_MS),
       stores.rateLimit.retryAfterSeconds(ipKey, LOGIN_IP_LIMIT, LOGIN_WINDOW_MS),
     );
     if (wait > 0) {
@@ -576,6 +591,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     const invalid = () => new AppError(401, 'INVALID_CREDENTIALS', 'E-posta veya şifre hatalı.');
     if (!isValidEmail(email) || hasHeaderBreak(body.password) || body.password.length > 300) {
       stores.rateLimit.recordFailure(acctKey, LOGIN_WINDOW_MS);
+      stores.rateLimit.recordFailure(acctGlobalKey, LOGIN_WINDOW_MS);
       stores.rateLimit.recordFailure(ipKey, LOGIN_WINDOW_MS);
       throw invalid();
     }
@@ -592,6 +608,9 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
       if (server.username && hasHeaderBreak(server.username)) throw errors.badRequest('Kullanıcı adı geçersiz.');
       const problem = settingsProblem(server);
       if (problem) throw errors.badRequest(problem);
+      if (!hostAllowed(server.imap.host, config.customServerAllowlist) || !hostAllowed(server.smtp.host, config.customServerAllowlist)) {
+        throw errors.badRequest('Bu posta sunucusuna bağlanmaya izin verilmiyor. Yöneticinizin izin verdiği sağlayıcılardan birini kullanın.');
+      }
     } else if (!config.imap.host || !config.smtp.host) {
       throw errors.badRequest('Posta sunucusu tanımlı değil. Giriş ekranındaki "Sunucu ayarları" bölümünden IMAP ve SMTP bilgilerini girin.');
     }
@@ -601,6 +620,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     } catch (err) {
       // Başarısız bağlantı denemeleri de sayılır: özel sunucu alanı port taraması için kullanılamasın.
       stores.rateLimit.recordFailure(acctKey, LOGIN_WINDOW_MS);
+      stores.rateLimit.recordFailure(acctGlobalKey, LOGIN_WINDOW_MS);
       stores.rateLimit.recordFailure(ipKey, LOGIN_WINDOW_MS);
       if (err instanceof MailError && err.code === 'AUTH') throw invalid();
       throw err;
@@ -764,20 +784,43 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     const body = z.object({ emails: z.array(z.string().min(3).max(254)).min(1).max(60) }).parse(request.body ?? {});
     const wanted = [...new Set(body.emails.map((e) => e.trim().toLowerCase()))].filter(isValidEmail);
     const [own, contacts] = await Promise.all([stores.keys.getOwn(email), stores.keys.listContacts(email)]);
-    const items = await Promise.all(
-      wanted.map(async (addr) => {
-        if (addr === email.toLowerCase() && own) {
-          return { email: addr, publicKey: own.publicKey, fingerprint: own.fingerprint, source: 'kisi' as const };
-        }
-        const saved = contacts.find((c) => c.emails.includes(addr));
-        if (saved) return { email: addr, publicKey: saved.publicKey, fingerprint: saved.fingerprint, source: 'kisi' as const };
+    type Item = { email: string; publicKey: string | null; fingerprint?: string; source?: PgpKeySource };
+    const items: Item[] = [];
+    const toDiscover: string[] = [];
+    for (const addr of wanted) {
+      if (addr === email.toLowerCase() && own) {
+        items.push({ email: addr, publicKey: own.publicKey, fingerprint: own.fingerprint, source: 'kisi' });
+        continue;
+      }
+      const saved = contacts.find((c) => c.emails.includes(addr));
+      if (saved) items.push({ email: addr, publicKey: saved.publicKey, fingerprint: saved.fingerprint, source: 'kisi' });
+      else toDiscover.push(addr);
+    }
+    // Dış arama (WKD / anahtar sunucusu) sunucuyu başka sitelere istek yapmaya araç etmesin:
+    // istek başına üst sınır, kullanıcı başına hız sınırı ve sınırlı eşzamanlılık.
+    if (toDiscover.length > PGP_LOOKUP_MAX_PER_REQUEST) {
+      throw errors.badRequest(`Tek seferde en fazla ${PGP_LOOKUP_MAX_PER_REQUEST} alıcının anahtarı aranabilir.`);
+    }
+    const rlKey = `pgp-lookup:${email.toLowerCase()}`;
+    if (toDiscover.length > 0) {
+      const wait = stores.rateLimit.retryAfterSeconds(rlKey, PGP_LOOKUP_LIMIT - toDiscover.length + 1, PGP_LOOKUP_WINDOW_MS);
+      if (wait > 0) throw errors.tooMany(`Çok fazla anahtar araması yapıldı. ${Math.ceil(wait / 60)} dakika sonra tekrar deneyin.`, wait);
+      for (let i = 0; i < toDiscover.length; i += 1) stores.rateLimit.recordFailure(rlKey, PGP_LOOKUP_WINDOW_MS);
+    }
+    const queue = [...toDiscover];
+    const worker = async () => {
+      for (let addr = queue.shift(); addr !== undefined; addr = queue.shift()) {
         const found = await discoverPublicKey(addr).catch(() => null);
-        if (found) {
-          return { email: addr, publicKey: found.key.armored, fingerprint: found.key.fingerprint, source: found.source };
-        }
-        return { email: addr, publicKey: null };
-      }),
-    );
+        items.push(
+          found
+            ? { email: addr, publicKey: found.key.armored, fingerprint: found.key.fingerprint, source: found.source }
+            : { email: addr, publicKey: null },
+        );
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PGP_LOOKUP_CONCURRENCY, queue.length) }, worker));
+    const order = new Map(wanted.map((e, i) => [e, i]));
+    items.sort((x, y) => (order.get(x.email) ?? 0) - (order.get(y.email) ?? 0));
     return { items };
   });
 
@@ -1002,10 +1045,17 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     return { ok: true };
   });
 
-  app.post('/api/send', { preHandler: activePre, bodyLimit: LIMITS.maxEncryptedLength + 1024 * 1024 }, async (request) => {
+  const handleSend = async (request: FastifyRequest, encryptedRoute: boolean) => {
     const account = await accountFor(request);
     const parsed = sendSchema.parse(request.body ?? {});
     const draft = normalizeDraftInput(parsed);
+    if (encryptedRoute !== Boolean(parsed.encrypted)) {
+      throw errors.badRequest(encryptedRoute ? 'Şifreli parça eksik.' : 'Şifreli postalar ayrı uç noktadan gönderilir.');
+    }
+    // Bekleyen gönderimler bellekte tutulur: kullanıcı başına sınırlı.
+    if (outbox.countFor(account.email) >= (encryptedRoute ? MAX_PENDING_ENCRYPTED : MAX_PENDING_SENDS)) {
+      throw errors.tooMany('Önceki gönderimleriniz hâlâ sürüyor. Birkaç saniye sonra tekrar deneyin.', 10);
+    }
     if (parsed.encrypted) {
       // Şifreli iletide düz içerik ve sunucudaki ekler kabul edilmez: hepsi şifreli parçanın içinde olmalı.
       if (draft.html.trim() !== '' || draft.text.trim() !== '' || draft.attachmentIds.length > 0) {
@@ -1035,7 +1085,13 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     };
     const result = outbox.enqueue(account, message, attachments, config.sendUndoMs);
     return { id: result.id, sendAt: result.sendAt, undoMs: config.sendUndoMs };
-  });
+  };
+
+  app.post('/api/send', { preHandler: activePre }, (request) => handleSend(request, false));
+  // Ekler şifreli parçanın içinde geldiği için yalnız bu uçta büyük gövde kabul edilir.
+  app.post('/api/send-encrypted', { preHandler: activePre, bodyLimit: LIMITS.maxEncryptedLength + 1024 * 1024 }, (request) =>
+    handleSend(request, true),
+  );
 
   app.post('/api/sends/:id/cancel', { preHandler: activePre }, async (request) => {
     const email = request.auth!.session.email;
