@@ -644,7 +644,9 @@ function EncryptedBody({ message: m, paper }: { message: MessageDetail; paper: E
     () =>
       (decrypted.data?.attachments ?? []).map((a) => ({
         ...a,
-        url: URL.createObjectURL(new Blob([a.content.slice().buffer as ArrayBuffer], { type: a.mimeType })),
+        // Tür gönderenin elindedir (ör. text/html): blob uygulamanın kökeninde açılırsa sayfa gibi
+        // yorumlanabilir. Bu yüzden her zaman yalnız indirilebilir ikili veri olarak sunulur.
+        url: URL.createObjectURL(new Blob([a.content.slice().buffer as ArrayBuffer], { type: 'application/octet-stream' })),
       })),
     [decrypted.data],
   );

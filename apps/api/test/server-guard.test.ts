@@ -77,3 +77,14 @@ describe('özel posta sunucusu koruması', () => {
     expect((caught as { code?: string } | null)?.code).toBe('NO_CONNECTION');
   });
 });
+
+describe('özel sunucu izin listesi', () => {
+  it('liste boşsa her sunucuya, doluysa yalnız listedeki alan adlarına izin verir', async () => {
+    const { hostAllowed } = await import('../src/lib/server-guard');
+    expect(hostAllowed('imap.ornek.com', [])).toBe(true);
+    expect(hostAllowed('imap.gmail.com', ['gmail.com'])).toBe(true);
+    expect(hostAllowed('gmail.com', ['gmail.com'])).toBe(true);
+    expect(hostAllowed('gmail.com.saldirgan.net', ['gmail.com'])).toBe(false);
+    expect(hostAllowed('kotugmail.com', ['gmail.com'])).toBe(false);
+  });
+});

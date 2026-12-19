@@ -35,6 +35,7 @@ const EnvSchema = z.object({
   CRED_KEY: z.string().default(''),
   TRUST_PROXY: boolStr.default(false),
   ALLOW_CUSTOM_SERVERS: boolStr.default(false),
+  CUSTOM_SERVER_ALLOWLIST: z.string().default(''),
 });
 
 export interface AppConfig {
@@ -53,6 +54,8 @@ export interface AppConfig {
   trustProxy: string | false;
   /** Kullanıcılar giriş ekranında kendi IMAP/SMTP sunucularını girebilir mi? */
   allowCustomServers: boolean;
+  /** Boş değilse özel sunucu yalnız bu alan adları (ve alt alan adları) olabilir. */
+  customServerAllowlist?: string[];
 }
 
 const ENV_KEYS = EnvSchema.keyof().options as string[];
@@ -95,6 +98,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     // Yalnız aynı makinedeki ters vekilin X-Forwarded-For başlığına güvenilir.
     trustProxy: e.TRUST_PROXY ? 'loopback' : false,
     allowCustomServers: e.ALLOW_CUSTOM_SERVERS,
+    customServerAllowlist: e.CUSTOM_SERVER_ALLOWLIST.split(',')
+      .map((d) => d.trim().toLowerCase().replace(/^\*?\./, ''))
+      .filter(Boolean),
   };
 
   // Oturum, şifre ve ayarlar e-posta adresine bağlıdır. Kullanıcı kendi sunucusunu seçebilirse başkasının

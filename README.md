@@ -107,7 +107,8 @@ Tümü `.env.example` dosyasında açıklamalarıyla birlikte yer alır.
 | `SESSION_TTL_HOURS` | `12` | Oturum ömrü |
 | `LOG_LEVEL` | `info` | Günlüklere şifre, içerik, konu ve adres yazılmaz |
 | `SEND_UNDO_SECONDS` | `10` | Gönderimi geri alma süresi |
-| `ALLOW_CUSTOM_SERVERS` | `1` | Giriş ekranından özel IMAP/SMTP sunucusu girilebilsin |
+| `ALLOW_CUSTOM_SERVERS` | `0` | Yalnız geliştirme: giriş ekranından özel IMAP/SMTP sunucusu girilebilsin. Üretimde `1` ise uygulama açılmaz |
+| `CUSTOM_SERVER_ALLOWLIST` | — | İsteğe bağlı, virgülle ayrılmış alan adları. Doluysa giriş ekranında yalnız bunlar ve alt alan adları kullanılabilir |
 | `IMAP_HOST` `IMAP_PORT` `IMAP_SECURE` | — / `993` / `true` | Varsayılan IMAP sunucusu. `ALLOW_CUSTOM_SERVERS=0` ise zorunludur |
 | `SMTP_HOST` `SMTP_PORT` `SMTP_SECURE` | — / `465` / `true` | Varsayılan SMTP sunucusu |
 | `REDIS_URL` | — | Verilirse oturumlar, ayarlar ve anahtarlar Redis'te kalıcı olur |
@@ -157,6 +158,8 @@ Heximes Mail, **OpenPGP** standardını kullanır. Proton Mail, Thunderbird, Gnu
 
 - **Oturum ve istek güvenliği:** `__Host-` önekli, HttpOnly ve SameSite oturum çerezi. CSRF koruması (özel başlık, Origin kontrolü ve oturuma özel belirteç). Giriş denemelerine hız sınırı.
 - **Özel sunucu ayarları:** Yalnızca alan adı kabul edilir ve izinli posta portları kullanılabilir (IMAP 993/143, SMTP 465/587/25/2525). Özel veya iç ağa çözülen adresler reddedilir ve bağlantı çözümlenen IP'ye sabitlenir (DNS rebinding koruması). Şifresiz portlarda STARTTLS zorunludur.
+- **Kötüye kullanım sınırları:** Giriş kilidi hesap+IP çiftine bağlıdır; başkası yanlış şifre deneyerek hesabınızı kilitleyemez. Dağıtık denemelere karşı hesap başına genel bir tavan da vardır. Anahtar aramada istek başına 20 adres, kullanıcı başına 10 dakikada 120 arama ve sınırlı eşzamanlılık uygulanır. Bekleyen gönderimler kullanıcı başına sınırlıdır; büyük gövde (49 MB) yalnız şifreli gönderim ucunda kabul edilir.
+- **İletim güvenliği:** Üretimde `Strict-Transport-Security` (HSTS) başlığı gönderilir.
 - **Görsel vekili:** Yalnızca 80/443 portları. Özel IP'ler engellenir. En fazla 3 yönlendirme, 5 sn zaman aşımı ve 2 MB sınır var. Yalnızca raster görseller kabul edilir (SVG reddedilir).
 - **Gövde gösterimi:** DOMPurify ile temizleme, komut çalıştırılamayan sandbox iframe ve `default-src 'none'` CSP. Bağlantılardaki şüpheli hedefler işaretlenir.
 
@@ -171,7 +174,7 @@ Heximes Mail, **OpenPGP** standardını kullanır. Proton Mail, Thunderbird, Gnu
 | @fastify/multipart | ^10.1 | Ek yükleme |
 | @fastify/static | ^11.0 | Derlenmiş arayüzü sunma |
 | [imapflow](https://imapflow.com) | ^1.7 | IMAP istemcisi (IDLE dahil) |
-| [nodemailer](https://nodemailer.com) | ^7.0 | SMTP gönderimi, MIME/PGP/MIME oluşturma |
+| [nodemailer](https://nodemailer.com) | ^10.6 | SMTP gönderimi, MIME/PGP/MIME oluşturma |
 | [postal-mime](https://github.com/postalsys/postal-mime) | ^4.2 | MIME ayrıştırma |
 | [openpgp](https://openpgpjs.org) | ^6.3 | Anahtar doğrulama, WKD araması |
 | [ioredis](https://github.com/redis/ioredis) | ^5.11 | Redis bağlantısı (isteğe bağlı) |
