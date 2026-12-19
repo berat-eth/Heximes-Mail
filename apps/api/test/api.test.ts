@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { encodeConversationId, threadKeyFor } from '@heximes/shared';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import * as openpgp from 'openpgp';
 import { buildApp } from '../src/app';
@@ -781,6 +782,13 @@ describe('Heximes Mail API', () => {
       expect(detail.json().text).toContain('-----BEGIN PGP MESSAGE-----');
       expect(detail.json().html ?? '').toBe('');
     });
+  });
+
+  it('uzun konu ve adresli konuşma kimliği yönlendiricide kaybolmaz', async () => {
+    const id = encodeConversationId('inbox', threadKeyFor('ş'.repeat(120), '', '', `${'a'.repeat(60)}@${'b'.repeat(60)}.com`));
+    const res = await app.inject({ method: 'GET', url: `/api/conversations/${encodeURIComponent(id)}`, headers: { cookie: info.cookie } });
+    expect(id.length).toBeGreaterThan(300);
+    expect(res.json().error.message).toBe('Konuşma bulunamadı.');
   });
 
   describe('kötüye kullanım sınırları', () => {

@@ -312,6 +312,8 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     disableRequestLogging: true,
     trustProxy: config.trustProxy,
     bodyLimit: LIMITS.maxHtmlLength + 1024 * 1024,
+    // Konuşma ve ileti kimlikleri konu, adres ve klasör yolu taşır; varsayılan 100 karakterde 404 dönerdi.
+    routerOptions: { maxParamLength: 4000 },
   });
 
   await app.register(cookie);
