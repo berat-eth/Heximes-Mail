@@ -240,3 +240,4 @@ heximes-mail/
 ├── assets/                       # Logo kaynak dosyaları
 └── scripts/dev.mjs               # API + web birlikte geliştirme
 ```
+"# Heximes-Mail" 
