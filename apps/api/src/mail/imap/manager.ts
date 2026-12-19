@@ -1,5 +1,6 @@
 import { ImapFlow, type MailboxLockObject } from 'imapflow';
 import type { AccountCredentials, ConnectionState, MailEvent, ServerEndpoint, WatchHandle } from '@heximes/shared';
+import { connectionKey } from '../../lib/account';
 import { MailError } from '../../lib/errors';
 import { resolveCustomEndpoint, trustedTarget, type ConnectTarget } from '../../lib/server-guard';
 
@@ -15,6 +16,7 @@ export interface ImapConnectionManagerOptions {
 }
 
 interface AccountConn {
+  key: string;
   email: string;
   password: string;
   /** Kullanıcının girdiği IMAP sunucusu; yoksa yapılandırmadaki varsayılan. */
@@ -30,10 +32,6 @@ interface AccountConn {
   destroying: boolean;
 }
 
-function endpointKey(ep: ServerEndpoint | null): string {
-  return ep ? `${ep.host.toLowerCase()}:${ep.port}:${ep.secure ? 1 : 0}` : '';
-}
-
 export function translateImapError(err: unknown): MailError {
   if (err instanceof MailError) return err;
   const code = (err as { code?: string } | null)?.code ?? '';
@@ -45,8 +43,8 @@ export function translateImapError(err: unknown): MailError {
 }
 
 /**
- * Kullanıcı (hesap) başına tek paylaşılan IMAP bağlantısı yönetir.
- * - Oturumlar aynı bağlantıyı paylaşır; kimlik bilgisi yalnız sunucu tarafında kalır.
+ * Hesap + kimlik bilgisi özeti başına tek paylaşılan IMAP bağlantısı yönetir.
+ * - Aynı kimlik bilgisini taşıyan oturumlar aynı bağlantıyı paylaşır; kimlik bilgisi yalnız sunucu tarafında kalır.
  * - Boşta kalınca (izleyici yokken) bağlantı kapatılır.
  * - Beklenmedik kopmada artan bekleme (1s → 2s → … → 60s) ile yeniden bağlanılır.
  * - ImapFlow'un otomatik IDLE desteğiyle INBOX izlenir; yeni posta SSE'ye iletilir.
@@ -57,10 +55,14 @@ export class ImapConnectionManager {
   constructor(private readonly opts: ImapConnectionManagerOptions) {}
 
   private conn(account: AccountCredentials): AccountConn {
-    const email = account.email.trim().toLowerCase();
-    let existing = this.accounts.get(email);
+    // Bağlantı e-posta + (şifre, sunucu, kullanıcı adı) özetiyle anahtarlanır: eski/yanlış şifreli bir oturum
+    // başkasının canlı bağlantısını kullanamaz ve mevcut bağlantının şifresi ezilmez.
+    const key = connectionKey(account);
+    let existing = this.accounts.get(key);
     if (!existing) {
+      const email = account.email.trim().toLowerCase();
       existing = {
+        key,
         email,
         password: account.password,
         server: account.server?.imap ?? null,
@@ -74,23 +76,7 @@ export class ImapConnectionManager {
         closeTimer: null,
         destroying: false,
       };
-      this.accounts.set(email, existing);
-    } else {
-      existing.password = account.password;
-      const nextServer = account.server?.imap ?? null;
-      const nextUser = account.server?.username || email;
-      if (endpointKey(existing.server) !== endpointKey(nextServer) || existing.username !== nextUser) {
-        // Aynı hesap başka sunucuyla yeniden giriş yaptı: eski bağlantı bırakılır.
-        existing.server = nextServer;
-        existing.username = nextUser;
-        const old = existing.client;
-        existing.client = null;
-        try {
-          old?.close();
-        } catch {
-          // yoksay
-        }
-      }
+      this.accounts.set(key, existing);
     }
     return existing;
   }
@@ -250,7 +236,7 @@ export class ImapConnectionManager {
     conn.destroying = false;
     this.notifyState(conn, 'offline');
     if (!conn.client && conn.watchers.size === 0 && !conn.connecting) {
-      this.accounts.delete(conn.email);
+      this.accounts.delete(conn.key);
     }
   }
 

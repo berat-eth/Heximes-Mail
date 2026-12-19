@@ -2,7 +2,8 @@ import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, KeyRound, Lock, LockOpen, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
 import type { PgpOwnKey } from '@heximes/shared';
-import { api, errorMessage } from '../lib/api';
+import { useApi } from '../lib/accounts';
+import { errorMessage, type Api } from '../lib/api';
 import {
   formatFingerprint,
   generateKeyPair,
@@ -15,10 +16,13 @@ import { useToast } from '../lib/toast';
 import { formatDateTime } from '../lib/format';
 import { Dialog, Spinner } from './ui';
 
-export const pgpKeyQuery = { queryKey: ['pgp', 'key'], queryFn: () => api.pgpKey(), staleTime: 5 * 60_000 } as const;
+export const pgpKeyQuery = (api: Api) =>
+  ({ queryKey: ['pgp', 'key', api.accountId], queryFn: () => api.pgpKey(), staleTime: 5 * 60_000 }) as const;
 
-export function usePgpKey() {
-  return useQuery(pgpKeyQuery);
+/** Hesabın kendi anahtarı; yazma ekranı gönderen hesap değişince o hesabın anahtarını ister. */
+export function usePgpKey(forApi?: Api) {
+  const ctx = useApi();
+  return useQuery(pgpKeyQuery(forApi ?? ctx));
 }
 
 /** Özel anahtarın kilidini bu sekme için açar (parola hiçbir yere gönderilmez). */
@@ -93,6 +97,7 @@ function download(name: string, text: string) {
 }
 
 function CreateKey({ email }: { email: string }) {
+  const api = useApi();
   const qc = useQueryClient();
   const toast = useToast();
   const [mode, setMode] = useState<'new' | 'import'>('new');
@@ -115,7 +120,7 @@ function CreateKey({ email }: { email: string }) {
       const pair = mode === 'new' ? await generateKeyPair(name, email, pass) : await prepareImportedKey(armored, pass);
       const { key } = await api.savePgpKey(pair.publicKey, pair.privateKey);
       await unlockKey(key, pass);
-      qc.setQueryData(pgpKeyQuery.queryKey, { key });
+      qc.setQueryData(pgpKeyQuery(api).queryKey, { key });
       toast.push({ message: 'Şifreleme anahtarınız hazır.' });
     } catch (err) {
       setError(errorMessage(err));
@@ -197,21 +202,22 @@ function CreateKey({ email }: { email: string }) {
 }
 
 function ContactKeys() {
+  const api = useApi();
   const qc = useQueryClient();
   const toast = useToast();
-  const contacts = useQuery({ queryKey: ['pgp', 'contacts'], queryFn: () => api.pgpContacts() });
+  const contacts = useQuery({ queryKey: ['pgp', 'contacts', api.accountId], queryFn: () => api.pgpContacts() });
   const [armored, setArmored] = useState('');
   const add = useMutation({
     mutationFn: () => api.addPgpContact(armored),
     onSuccess: ({ key }) => {
       setArmored('');
-      void qc.invalidateQueries({ queryKey: ['pgp', 'contacts'] });
+      void qc.invalidateQueries({ queryKey: ['pgp', 'contacts', api.accountId] });
       toast.push({ message: `${key.emails.join(', ')} için anahtar eklendi.` });
     },
   });
   const remove = useMutation({
     mutationFn: (fp: string) => api.deletePgpContact(fp),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['pgp', 'contacts'] }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['pgp', 'contacts', api.accountId] }),
   });
   return (
     <div className="pgp-contacts">
@@ -261,6 +267,7 @@ function ContactKeys() {
 }
 
 export function EncryptionSettings({ email }: { email: string }) {
+  const api = useApi();
   const qc = useQueryClient();
   const keyQuery = usePgpKey();
   const own = keyQuery.data?.key ?? null;
@@ -272,7 +279,7 @@ export function EncryptionSettings({ email }: { email: string }) {
     onSuccess: () => {
       lockKey();
       setConfirmDelete(false);
-      qc.setQueryData(pgpKeyQuery.queryKey, { key: null });
+      qc.setQueryData(pgpKeyQuery(api).queryKey, { key: null });
     },
   });
 

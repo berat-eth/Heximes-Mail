@@ -16,29 +16,35 @@ export interface StoredUpload {
 }
 
 export interface MediaEntry {
-  email: string;
+  /** `oturum:hesap`: görsel yalnız onu isteyen oturumun o hesabına açıktır. */
+  owner: string;
   messageId: string;
   mimeType: string;
   content: Uint8Array;
   expiresAt: number;
 }
 
+/** Oturum kaydını değiştirir: undefined = değişiklik yok, null = oturumu sil. */
+export type SessionMutator = (rec: SessionRecord) => SessionRecord | null | undefined;
+
 export interface SessionStore {
   create(rec: SessionRecord, ttlMs: number): Promise<void>;
   get(id: string): Promise<SessionRecord | null>;
+  /** Süreyi uzatır ve (30 sn'den eskiyse) son görülmeyi günceller; hesap listesine dokunmaz. */
   touch(id: string, now: number, ttlMs: number): Promise<void>;
-  update(id: string, patch: Partial<Pick<SessionRecord, 'mustChangePassword'>>): Promise<void>;
+  /** Okuma-değiştirme-yazma tek adımda yapılır; eşzamanlı ekleme/çıkarma hesap kaybettirmez. */
+  mutate(id: string, fn: SessionMutator, ttlMs?: number): Promise<SessionRecord | null>;
   delete(id: string): Promise<void>;
-  listByEmail(email: string): Promise<SessionRecord[]>;
-  deleteOthers(email: string, keepId: string): Promise<number>;
-  deleteByIdForEmail(email: string, id: string): Promise<boolean>;
+  /** Verilen hesabı içeren oturumlar. */
+  listByAccount(accountId: string): Promise<SessionRecord[]>;
 }
 
+/** Hesap sırları oturum kimliği + e-posta ile saklanır; e-posta tek başına asla anahtar olmaz. */
 export interface CredentialStore {
-  set(email: string, credential: StoredCredential, ttlMs: number): Promise<void>;
-  get(email: string): Promise<StoredCredential | null>;
-  touch(email: string, ttlMs: number): Promise<void>;
-  delete(email: string): Promise<void>;
+  set(sessionId: string, email: string, credential: StoredCredential, ttlMs: number): Promise<void>;
+  get(sessionId: string, email: string): Promise<StoredCredential | null>;
+  touch(sessionId: string, email: string, ttlMs: number): Promise<void>;
+  delete(sessionId: string, email: string): Promise<void>;
 }
 
 export interface SettingsStore {
@@ -57,14 +63,17 @@ export interface KeyStore {
 }
 
 export interface UploadStore {
-  put(email: string, upload: StoredUpload): void;
-  get(email: string, id: string): StoredUpload | null;
-  delete(email: string, id: string): void;
+  put(sessionId: string, upload: StoredUpload): void;
+  get(sessionId: string, id: string): StoredUpload | null;
+  delete(sessionId: string, id: string): void;
+  /** Oturum anahtarı döndürülünce (hesap ekleme) yüklemeler yeni oturuma taşınır. */
+  move(fromSessionId: string, toSessionId: string): void;
+  dropSession(sessionId: string): void;
 }
 
 export interface MediaStore {
   put(token: string, entry: MediaEntry, ttlMs: number): void;
-  get(token: string, email: string): MediaEntry | null;
+  get(token: string, owner: string): MediaEntry | null;
 }
 
 export interface RateLimiter {

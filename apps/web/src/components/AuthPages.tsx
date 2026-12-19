@@ -1,9 +1,10 @@
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import type { MailServerSettings } from '@heximes/shared';
+import type { MailServerSettings, SessionInfo } from '@heximes/shared';
 import { Download, Eye, EyeOff, Lock, Mail, PanelRight, ShieldCheck, Smartphone } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { LIMITS } from '@heximes/shared';
-import { errorMessage, api } from '../lib/api';
+import { errorMessage, sessionApi } from '../lib/api';
+import { getApi, pickActive, removeAccountFromSession, useSession } from '../lib/accounts';
 import { useGo } from '../lib/nav';
 import { useInstallPrompt } from '../lib/pwa';
 import { useMeta } from '../lib/queries';
@@ -143,9 +144,26 @@ function AuthField({
   );
 }
 
-export function LoginPage() {
-  const qc = useQueryClient();
-  const go = useGo();
+export interface LoginInput {
+  email: string;
+  password: string;
+  server?: MailServerSettings;
+}
+
+/** E-posta, şifre ve sunucu ayarları formu: giriş ekranı ve "Hesap ekle" penceresi aynı formu kullanır. */
+export function LoginForm({
+  idPrefix,
+  submit,
+  onSuccess,
+  submitLabel,
+  pendingLabel,
+}: {
+  idPrefix: string;
+  submit: (input: LoginInput) => Promise<unknown>;
+  onSuccess: (result: unknown, input: LoginInput) => void;
+  submitLabel: string;
+  pendingLabel: string;
+}) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
@@ -194,18 +212,11 @@ export function LoginPage() {
   };
 
   const login = useMutation({
-    mutationFn: (input: { email: string; password: string; server?: MailServerSettings }) =>
-      api.login(input.email, input.password, input.server),
-    onSuccess: (info, input) => {
+    mutationFn: submit,
+    onSuccess: (result, input) => {
       saveServer(Boolean(input.server), input.server ?? saved?.settings ?? null);
-      qc.setQueryData(['session'], info);
       setPassword('');
-      if (info.user.mustChangePassword) {
-        go.toPassword();
-      } else {
-        void qc.invalidateQueries({ queryKey: ['folders'] });
-        go.toMailReplace({ folder: 'inbox' });
-      }
+      onSuccess(result, input);
     },
   });
 
@@ -238,64 +249,87 @@ export function LoginPage() {
   };
 
   return (
+    <form className="form-stack auth-form" onSubmit={onSubmit} noValidate>
+      {error ? <ErrorBanner message={error} /> : null}
+      <AuthField
+        id={`${idPrefix}-email`}
+        label="E-posta"
+        icon={<Mail size={16} />}
+        type="email"
+        value={email}
+        onChange={(v) => {
+          setEmail(v);
+          setLocalError(null);
+          detectFromEmail(v);
+        }}
+        autoComplete="username"
+        placeholder="ornek@alanadi.com"
+        autoFocus
+      />
+      <AuthField
+        id={`${idPrefix}-password`}
+        label="Şifre"
+        icon={<Lock size={16} />}
+        type="password"
+        value={password}
+        onChange={(v) => {
+          setPassword(v);
+          setLocalError(null);
+        }}
+        autoComplete="current-password"
+        placeholder="Şifreniz"
+      />
+      {customAllowed ? (
+        <ServerSettingsPanel
+          open={panelOpen}
+          onToggle={() => setPanelOpen((v) => !v)}
+          active={useCustom}
+          defaultLabel={meta?.defaultServer?.imap.host ?? null}
+          value={server}
+          onChange={changeServer}
+          presetId={presetId}
+          onPresetChange={changePreset}
+        />
+      ) : null}
+      <button type="submit" className="btn btn-primary auth-submit" disabled={login.isPending}>
+        {login.isPending ? (
+          <>
+            <Spinner size={15} />
+            {pendingLabel}
+          </>
+        ) : (
+          submitLabel
+        )}
+      </button>
+    </form>
+  );
+}
+
+export function LoginPage() {
+  const qc = useQueryClient();
+  const go = useGo();
+
+  return (
     <AuthLayout>
       <AuthBrand />
       <h1 className="auth-title">Tekrar hoş geldiniz</h1>
       <p className="auth-sub">Devam etmek için e-posta hesabınızla giriş yapın.</p>
 
-      <form className="form-stack auth-form" onSubmit={onSubmit} noValidate>
-        {error ? <ErrorBanner message={error} /> : null}
-        <AuthField
-          id="login-email"
-          label="E-posta"
-          icon={<Mail size={16} />}
-          type="email"
-          value={email}
-          onChange={(v) => {
-            setEmail(v);
-            setLocalError(null);
-            detectFromEmail(v);
-          }}
-          autoComplete="username"
-          placeholder="ornek@alanadi.com"
-          autoFocus
-        />
-        <AuthField
-          id="login-password"
-          label="Şifre"
-          icon={<Lock size={16} />}
-          type="password"
-          value={password}
-          onChange={(v) => {
-            setPassword(v);
-            setLocalError(null);
-          }}
-          autoComplete="current-password"
-          placeholder="Şifreniz"
-        />
-        {customAllowed ? (
-          <ServerSettingsPanel
-            open={panelOpen}
-            onToggle={() => setPanelOpen((v) => !v)}
-            active={useCustom}
-            defaultLabel={meta?.defaultServer?.imap.host ?? null}
-            value={server}
-            onChange={changeServer}
-            presetId={presetId}
-            onPresetChange={changePreset}
-          />
-        ) : null}
-        <button type="submit" className="btn btn-primary auth-submit" disabled={login.isPending}>
-          {login.isPending ? (
-            <>
-              <Spinner size={15} />
-              Giriş yapılıyor…
-            </>
-          ) : (
-            'Giriş yap'
-          )}
-        </button>
-      </form>
+      <LoginForm
+        idPrefix="login"
+        submit={(input) => sessionApi.login(input.email, input.password, input.server)}
+        onSuccess={(info) => {
+          const session = info as SessionInfo;
+          qc.setQueryData(['session'], session);
+          if (pickActive(session.accounts)?.mustChangePassword) {
+            go.toPassword();
+          } else {
+            go.toMailReplace({ folder: 'inbox' });
+          }
+        }}
+        submitLabel="Giriş yap"
+        pendingLabel="Giriş yapılıyor…"
+      />
 
       <p className="auth-note">
         <ShieldCheck size={14} aria-hidden="true" />
@@ -308,29 +342,31 @@ export function LoginPage() {
 export function ChangePasswordPage() {
   const qc = useQueryClient();
   const go = useGo();
+  const { data: session } = useSession();
+  // Şifresi değiştirilmesi gereken hesap: etkin hesap.
+  const active = pickActive(session?.accounts ?? []);
+  const multi = (session?.accounts.length ?? 0) > 1;
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
 
   const change = useMutation({
-    mutationFn: () => api.changePassword(current, next, confirm),
+    mutationFn: () => getApi(active!.id).changePassword(current, next, confirm),
     onSuccess: (info) => {
       qc.setQueryData(['session'], info);
       setCurrent('');
       setNext('');
       setConfirm('');
-      void qc.invalidateQueries({ queryKey: ['folders'] });
       go.toMailReplace({ folder: 'inbox' });
     },
   });
 
   const logout = useMutation({
-    mutationFn: () => api.logout(),
-    onSettled: () => {
-      qc.clear();
-      qc.setQueryData(['session'], null);
-      go.toLogin();
+    mutationFn: () => removeAccountFromSession(active!.id),
+    onSuccess: (ended) => {
+      if (ended) go.toLogin();
+      else go.toMailReplace({ folder: 'inbox' });
     },
   });
 
@@ -437,7 +473,7 @@ export function ChangePasswordPage() {
           disabled={logout.isPending}
           onClick={() => logout.mutate()}
         >
-          {logout.isPending ? 'Çıkış yapılıyor…' : 'Çıkış yap'}
+          {logout.isPending ? 'Çıkış yapılıyor…' : multi ? 'Bu hesaptan çık' : 'Çıkış yap'}
         </button>
       </form>
     </AuthLayout>

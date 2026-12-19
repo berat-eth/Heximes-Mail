@@ -142,15 +142,15 @@ export function buildInnerMime(input: { subject: string; html: string; text: str
 
 // ---- şifreleme ----
 
-/** Alıcıların ve gönderenin açık anahtarlarına şifreler; anahtar açıksa imzalar. */
-export async function encryptMime(mime: string, recipientKeys: string[]): Promise<string> {
+/** Alıcıların ve gönderenin açık anahtarlarına şifreler; gönderen hesabın anahtarı açıksa onunla imzalar. */
+export async function encryptMime(mime: string, recipientKeys: string[], signer: string): Promise<string> {
   const pgp = await openpgp();
   const encryptionKeys = await Promise.all(recipientKeys.map((armoredKey) => pgp.readKey({ armoredKey })));
   const message = await pgp.createMessage({ text: mime, format: 'binary' });
   return pgp.encrypt({
     message,
     encryptionKeys,
-    signingKeys: unlocked ? unlocked.key : undefined,
+    signingKeys: unlocked?.fingerprint === signer ? unlocked.key : undefined,
     format: 'armored',
   });
 }

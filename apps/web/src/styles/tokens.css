@@ -41,6 +41,17 @@
   --warn-bg: #fff4d6;
   --warn-ink: #5c4300;
   --warn-border: #d9a400;
+
+  /* Hesap renkleri (hesap menüsü, birleşik gelen kutusu, "Kimden"); ayarlardan 0..7 seçilir. */
+  --acct-ink: #ffffff;
+  --acct-0: #0e7c4a;
+  --acct-1: #1d5fa8;
+  --acct-2: #5a43a8;
+  --acct-3: #a8520a;
+  --acct-4: #8a2b3e;
+  --acct-5: #0b7285;
+  --acct-6: #66701a;
+  --acct-7: #46555f;
 }
 
 [data-theme="dark"] {
@@ -63,6 +74,16 @@
   --overlay: rgba(0, 0, 0, 0.58);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-md: 0 8px 28px rgba(0, 0, 0, 0.45);
+
+  --acct-ink: #0a1014;
+  --acct-0: #3db57e;
+  --acct-1: #74b3f0;
+  --acct-2: #b4a3f0;
+  --acct-3: #ee9a4d;
+  --acct-4: #e58ba0;
+  --acct-5: #5fc4d8;
+  --acct-6: #c3cf5c;
+  --acct-7: #a9b7bf;
 }
 
 /* Renk paletleri: açık tema */

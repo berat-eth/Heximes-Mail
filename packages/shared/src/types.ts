@@ -312,17 +312,29 @@ export interface UserSettings {
   signatureHtml: string;
   quickReplies: QuickReply[];
   notifications: { desktop: boolean };
+  /** Hesap rengi: 0..7 arası tam sayı (hesap menüsündeki ve listedeki renkli nokta). */
+  accountColor: number;
 }
 
 // --- API yanıtları ---
 
-export interface SessionInfo {
-  user: { email: string; mustChangePassword: boolean };
-  csrfToken: string;
-  provider: MailProviderKind;
-  /** Oturumun bağlı olduğu sunucular (gösterim için). */
+/** Oturumdaki bir posta hesabı. `id` = e-posta adresinin sha256 özetinin ilk 16 hex karakteri. */
+export interface SessionAccount {
+  id: string;
+  email: string;
+  mustChangePassword: boolean;
+  /** Kullanıcı kendi sunucusunu girdiyse gösterim için sunucu adları. */
   server?: { imap: string; smtp: string };
 }
+
+export interface SessionInfo {
+  accounts: SessionAccount[];
+  csrfToken: string;
+  provider: MailProviderKind;
+}
+
+/** Bir oturumda en fazla bu kadar hesap bulunabilir. */
+export const MAX_ACCOUNTS = 10;
 
 export interface MetaInfo {
   provider: MailProviderKind;
@@ -334,14 +346,11 @@ export interface MetaInfo {
 
 export interface SessionRecord {
   id: string;
-  email: string;
+  accounts: SessionAccount[];
   csrfToken: string;
   createdAt: number;
   lastSeen: number;
   userAgent: string;
-  mustChangePassword: boolean;
-  /** Kullanıcı kendi sunucusunu girdiyse gösterim için sunucu adları. */
-  server?: { imap: string; smtp: string };
 }
 
 export interface SessionListItem {

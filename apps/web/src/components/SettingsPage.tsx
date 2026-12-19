@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   Bold,
@@ -15,11 +15,13 @@ import StarterKit from '@tiptap/starter-kit';
 import UnderlineExtension from '@tiptap/extension-underline';
 import LinkExtension from '@tiptap/extension-link';
 import {
+  ACCOUNT_COLORS,
   unknownPlaceholders,
   type QuickReply,
   type UserSettings,
 } from '@heximes/shared';
-import { api, errorMessage } from '../lib/api';
+import { logoutAllAccounts, removeAccountFromSession, syncAfterRemoval, useAccounts, useApi } from '../lib/accounts';
+import { errorMessage } from '../lib/api';
 import { formatDateTime, timeAgo } from '../lib/format';
 import { useGo } from '../lib/nav';
 import {
@@ -30,9 +32,10 @@ import {
   type Palette,
   type ThemePref,
 } from '../lib/prefs';
-import { sessionQuery, useSessions, useSettings } from '../lib/queries';
+import { useSessions, useSettings } from '../lib/queries';
+import { rootClient } from '../lib/root-client';
 import { useToast } from '../lib/toast';
-import { ErrorBanner, SkeletonRows, Spinner } from './ui';
+import { AccountDot, ErrorBanner, SkeletonRows, Spinner } from './ui';
 import { EncryptionSettings } from './EncryptionPanel';
 import { lockKey } from '../lib/pgp';
 
@@ -147,12 +150,14 @@ function SignatureEditor({
 }
 
 function SettingsForm({ initial }: { initial: UserSettings }) {
+  const api = useApi();
   const qc = useQueryClient();
   const toast = useToast();
   const [displayName, setDisplayName] = useState(initial.displayName ?? '');
   const [signatureHtml, setSignatureHtml] = useState(initial.signatureHtml);
   const [quickReplies, setQuickReplies] = useState<QuickReply[]>(initial.quickReplies);
   const [desktop, setDesktop] = useState(initial.notifications.desktop);
+  const [accountColor, setAccountColor] = useState(initial.accountColor);
 
   const cleaned = useMemo(
     () => quickReplies.filter((q) => q.title.trim() !== '' || q.body.trim() !== ''),
@@ -162,12 +167,14 @@ function SettingsForm({ initial }: { initial: UserSettings }) {
     displayName.trim() !== (initial.displayName ?? '') ||
     signatureHtml !== initial.signatureHtml ||
     JSON.stringify(cleaned) !== JSON.stringify(initial.quickReplies) ||
-    desktop !== initial.notifications.desktop;
+    desktop !== initial.notifications.desktop ||
+    accountColor !== initial.accountColor;
 
   const save = useMutation({
     mutationFn: (next: UserSettings) => api.saveSettings(next),
     onSuccess: (saved) => {
-      qc.setQueryData(['settings'], saved);
+      qc.setQueryData(['settings', api.accountId], saved);
+      void rootClient.invalidateQueries({ queryKey: ['hesap-ozet', api.accountId] });
       toast.push({ message: 'Ayarlar kaydedildi.' });
     },
     onError: (err) => {
@@ -181,6 +188,7 @@ function SettingsForm({ initial }: { initial: UserSettings }) {
       signatureHtml,
       quickReplies: cleaned,
       notifications: { desktop },
+      accountColor,
     });
   };
 
@@ -246,6 +254,26 @@ function SettingsForm({ initial }: { initial: UserSettings }) {
             placeholder="Örn. Berat Şimşek veya Heximes Destek"
             autoComplete="name"
           />
+        </div>
+        <div>
+          <div className="form-label" id="lbl-acct-color">
+            Hesap rengi
+          </div>
+          <div className="acct-swatches" role="group" aria-labelledby="lbl-acct-color">
+            {Array.from({ length: ACCOUNT_COLORS }, (_, c) => (
+              <button
+                key={c}
+                type="button"
+                className="acct-swatch"
+                aria-pressed={accountColor === c}
+                aria-label={`Renk ${c + 1}`}
+                onClick={() => setAccountColor(c)}
+              >
+                <AccountDot color={c} name={displayName || '•'} />
+              </button>
+            ))}
+          </div>
+          <div className="hint">Birden çok hesap kullanıyorsanız hesabı menüde ve listelerde bu renkle ayırt edersiniz.</div>
         </div>
       </section>
 
@@ -352,6 +380,7 @@ function SettingsForm({ initial }: { initial: UserSettings }) {
 }
 
 function SessionsList() {
+  const api = useApi();
   const qc = useQueryClient();
   const toast = useToast();
   const go = useGo();
@@ -361,10 +390,12 @@ function SessionsList() {
     mutationFn: (id: string) => api.revokeSession(id),
     onSuccess: (res) => {
       if (res.current) {
-        qc.clear();
-        qc.setQueryData(['session'], null);
-        toast.push({ message: 'Oturumunuz kapatıldı.' });
-        go.toLogin();
+        // Bu oturumdan yalnız bu hesap çıkarıldı; başka hesap varsa o açık kalır.
+        void syncAfterRemoval(api.accountId, res.ended).then((ended) => {
+          toast.push({ message: 'Oturumunuz kapatıldı.' });
+          if (ended) go.toLogin();
+          else go.toMail({ folder: 'inbox' });
+        });
         return;
       }
       toast.push({ message: 'Oturum kapatıldı.' });
@@ -414,20 +445,26 @@ function SessionsList() {
 export function SettingsPage() {
   const go = useGo();
   const { prefs, update } = usePrefs();
-  const qc = useQueryClient();
   const toast = useToast();
   const settingsQuery = useSettings();
-  const { data: session } = useQuery(sessionQuery);
+  const { accounts, active } = useAccounts();
 
   const logout = useMutation({
-    mutationFn: () => api.logout(),
+    mutationFn: () => logoutAllAccounts(),
     onSettled: () => {
-      lockKey();
-      qc.clear();
-      qc.setQueryData(['session'], null);
       toast.push({ message: 'Çıkış yapıldı.' });
       go.toLogin();
     },
+  });
+  const leave = useMutation({
+    mutationFn: () => removeAccountFromSession(active.id),
+    onSuccess: (ended) => {
+      lockKey();
+      toast.push({ message: `${active.email} hesabından çıkıldı.` });
+      if (ended) go.toLogin();
+      else go.toMail({ folder: 'inbox' });
+    },
+    onError: (err) => toast.push({ message: errorMessage(err), tone: 'error' }),
   });
 
   return (
@@ -444,6 +481,7 @@ export function SettingsPage() {
             <ArrowLeft size={18} aria-hidden="true" />
           </button>
           <h1>Ayarlar</h1>
+          {accounts.length > 1 ? <span className="hint">{active.email}</span> : null}
         </div>
 
         <section className="settings-section" aria-labelledby="s-appearance">
@@ -525,7 +563,7 @@ export function SettingsPage() {
           <SettingsForm initial={settingsQuery.data} />
         )}
 
-        {session ? <EncryptionSettings email={session.user.email} /> : null}
+        <EncryptionSettings email={active.email} />
 
         <section className="settings-section" aria-labelledby="s-sessions">
           <h2 id="s-sessions">Aktif oturumlar</h2>
@@ -539,23 +577,34 @@ export function SettingsPage() {
           <h2 id="s-account">Hesap</h2>
           <div className="kv">
             <span className="k">E-posta</span>
-            <span>{session?.user.email ?? '—'}</span>
+            <span>{active.email}</span>
           </div>
           <div className="kv">
             <span className="k">Posta sunucusu</span>
             <span>
-              {session?.server ? `${session.server.imap} · ${session.server.smtp}` : 'IMAP / SMTP'}
+              {active.server ? `${active.server.imap} · ${active.server.smtp}` : 'IMAP / SMTP'}
             </span>
           </div>
-          <div>
+          <div className="row">
+            {accounts.length > 1 ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                onClick={() => leave.mutate()}
+                disabled={leave.isPending || logout.isPending}
+              >
+                <LogOut size={14} aria-hidden="true" />
+                {leave.isPending ? 'Çıkış yapılıyor…' : 'Bu hesaptan çık'}
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn btn-sm btn-danger"
               onClick={() => logout.mutate()}
-              disabled={logout.isPending}
+              disabled={logout.isPending || leave.isPending}
             >
               <LogOut size={14} aria-hidden="true" />
-              {logout.isPending ? 'Çıkış yapılıyor…' : 'Çıkış yap'}
+              {logout.isPending ? 'Çıkış yapılıyor…' : accounts.length > 1 ? 'Tüm hesaplardan çık' : 'Çıkış yap'}
             </button>
           </div>
         </section>

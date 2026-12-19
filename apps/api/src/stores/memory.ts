@@ -23,91 +23,82 @@ export function createMemorySessionStore(): SessionStore {
 
   const strip = (rec: SessionRecord & { expiresAt: number }): SessionRecord => {
     const { expiresAt: _expiresAt, ...rest } = rec;
-    return rest;
+    return structuredClone(rest);
+  };
+  const live = (id: string): (SessionRecord & { expiresAt: number }) | null => {
+    const rec = map.get(id);
+    if (!rec) return null;
+    if (rec.expiresAt <= Date.now()) {
+      map.delete(id);
+      return null;
+    }
+    return rec;
   };
 
   return {
     async create(rec, ttlMs) {
-      map.set(rec.id, { ...rec, expiresAt: Date.now() + ttlMs });
+      map.set(rec.id, { ...structuredClone(rec), expiresAt: Date.now() + ttlMs });
     },
     async get(id) {
-      const rec = map.get(id);
-      if (!rec) return null;
-      if (rec.expiresAt <= Date.now()) {
-        map.delete(id);
-        return null;
-      }
-      return strip(rec);
+      const rec = live(id);
+      return rec ? strip(rec) : null;
     },
     async touch(id, now, ttlMs) {
-      const rec = map.get(id);
+      const rec = live(id);
       if (!rec) return;
       rec.expiresAt = now + ttlMs;
       if (now - rec.lastSeen > 30_000) rec.lastSeen = now;
     },
-    async update(id, patch) {
-      const rec = map.get(id);
-      if (rec) Object.assign(rec, patch);
+    async mutate(id, fn, ttlMs) {
+      const rec = live(id);
+      if (!rec) return null;
+      const next = fn(strip(rec));
+      if (next === undefined) return strip(rec);
+      if (next === null) {
+        map.delete(id);
+        return null;
+      }
+      map.set(id, { ...structuredClone(next), expiresAt: ttlMs ? Date.now() + ttlMs : rec.expiresAt });
+      return structuredClone(next);
     },
     async delete(id) {
       map.delete(id);
     },
-    async listByEmail(email) {
-      const now = Date.now();
+    async listByAccount(accountId) {
       const out: SessionRecord[] = [];
-      for (const [id, rec] of map) {
-        if (rec.expiresAt <= now) {
-          map.delete(id);
-          continue;
-        }
-        if (rec.email === email) out.push(strip(rec));
+      for (const id of [...map.keys()]) {
+        const rec = live(id);
+        if (rec?.accounts.some((a) => a.id === accountId)) out.push(strip(rec));
       }
       return out;
-    },
-    async deleteOthers(email, keepId) {
-      let count = 0;
-      for (const [id, rec] of map) {
-        if (rec.email === email && id !== keepId) {
-          map.delete(id);
-          count += 1;
-        }
-      }
-      return count;
-    },
-    async deleteByIdForEmail(email, id) {
-      const rec = map.get(id);
-      if (rec && rec.email === email) {
-        map.delete(id);
-        return true;
-      }
-      return false;
     },
   };
 }
 
 export function createMemoryCredentialStore(key?: Buffer): CredentialStore {
   const map = new Map<string, { value: string; expiresAt: number }>();
+  const k = (sid: string, email: string) => `${sid}\u0000${email.trim().toLowerCase()}`;
   return {
-    async set(email, credential, ttlMs) {
+    async set(sid, email, credential, ttlMs) {
       const value = key ? encryptJson(key, credential) : JSON.stringify(credential);
-      map.set(email, { value, expiresAt: Date.now() + ttlMs });
+      map.set(k(sid, email), { value, expiresAt: Date.now() + ttlMs });
     },
-    async get(email) {
-      const hit = map.get(email);
+    async get(sid, email) {
+      const hit = map.get(k(sid, email));
       if (!hit) return null;
       if (hit.expiresAt <= Date.now()) {
-        map.delete(email);
+        map.delete(k(sid, email));
         return null;
       }
       const parsed = key ? decryptJson<StoredCredential>(key, hit.value) : (JSON.parse(hit.value) as StoredCredential);
       return parsed && typeof parsed.password === 'string' ? parsed : null;
     },
-    async touch(email, ttlMs) {
-      const hit = map.get(email);
+    async touch(sid, email, ttlMs) {
+      const hit = map.get(k(sid, email));
       if (hit) hit.expiresAt = Date.now() + ttlMs;
     },
-    async delete(email) {
-      map.delete(email);
+    async delete(sid, email) {
+      map.delete(k(sid, email));
     },
   };
 }
@@ -155,25 +146,31 @@ export function createMemoryKeyStore(): KeyStore {
 }
 
 export function createMemoryUploadStore(): UploadStore {
-  const map = new Map<string, { email: string; upload: StoredUpload }>();
+  const map = new Map<string, { sessionId: string; upload: StoredUpload }>();
   return {
-    put(email, upload) {
+    put(sessionId, upload) {
       const now = Date.now();
       for (const [key, value] of map) if (value.upload.expiresAt <= now) map.delete(key);
-      map.set(upload.id, { email, upload });
+      map.set(upload.id, { sessionId, upload });
     },
-    get(email, id) {
+    get(sessionId, id) {
       const hit = map.get(id);
       if (!hit) return null;
       if (hit.upload.expiresAt <= Date.now()) {
         map.delete(id);
         return null;
       }
-      return hit.email === email ? hit.upload : null;
+      return hit.sessionId === sessionId ? hit.upload : null;
     },
-    delete(email, id) {
+    delete(sessionId, id) {
       const hit = map.get(id);
-      if (hit && hit.email === email) map.delete(id);
+      if (hit && hit.sessionId === sessionId) map.delete(id);
+    },
+    move(from, to) {
+      for (const hit of map.values()) if (hit.sessionId === from) hit.sessionId = to;
+    },
+    dropSession(sessionId) {
+      for (const [key, hit] of map) if (hit.sessionId === sessionId) map.delete(key);
     },
   };
 }
@@ -185,14 +182,14 @@ export function createMemoryMediaStore(): MediaStore {
       prune(map, Date.now());
       map.set(token, { ...entry, expiresAt: Date.now() + ttlMs });
     },
-    get(token, email) {
+    get(token, owner) {
       const hit = map.get(token);
       if (!hit) return null;
       if (hit.expiresAt <= Date.now()) {
         map.delete(token);
         return null;
       }
-      return hit.email === email ? hit : null;
+      return hit.owner === owner ? hit : null;
     },
   };
 }

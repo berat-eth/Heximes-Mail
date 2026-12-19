@@ -1,8 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  ChevronDown,
-  LogOut,
   Menu,
   Moon,
   PenLine,
@@ -14,12 +11,10 @@ import {
   X,
 } from 'lucide-react';
 import type { ConnectionState } from '@heximes/shared';
-import { api } from '../lib/api';
 import { useGo, useMailSearch } from '../lib/nav';
-import { sessionQuery } from '../lib/queries';
 import { DENSITIES, DENSITY_LABELS, PALETTES, PALETTE_LABELS, usePrefs, type ThemePref } from '../lib/prefs';
-import { useToast } from '../lib/toast';
-import { Avatar, MenuButton } from './ui';
+import { AccountMenu } from './AccountMenu';
+import { MenuButton } from './ui';
 
 const CONN_LABEL: Record<ConnectionState, string> = {
   connected: 'Bağlantı kuruldu',
@@ -29,25 +24,12 @@ const CONN_LABEL: Record<ConnectionState, string> = {
 
 export function TopBar({ onOpenRail, conn }: { onOpenRail: () => void; conn: ConnectionState }) {
   const go = useGo();
-  const qc = useQueryClient();
-  const toast = useToast();
   const mail = useMailSearch();
-  const { data: session } = useQuery(sessionQuery);
   const [term, setTerm] = useState(mail.q ?? '');
 
   useEffect(() => {
     setTerm(mail.q ?? '');
   }, [mail.q]);
-
-  const logout = useMutation({
-    mutationFn: () => api.logout(),
-    onSettled: () => {
-      qc.clear();
-      qc.setQueryData(['session'], null);
-      toast.push({ message: 'Çıkış yapıldı.' });
-      go.toLogin();
-    },
-  });
 
   const clearSearch = () => {
     setTerm('');
@@ -65,8 +47,6 @@ export function TopBar({ onOpenRail, conn }: { onOpenRail: () => void; conn: Con
     }
     go.toMail((prev) => ({ ...prev, q: value, m: undefined }));
   };
-
-  const email = session?.user.email ?? '';
 
   return (
     <header className="topbar">
@@ -130,56 +110,7 @@ export function TopBar({ onOpenRail, conn }: { onOpenRail: () => void; conn: Con
 
       <TopActions />
 
-      <MenuButton
-        title="Hesap menüsü"
-        triggerClass="btn btn-ghost account-btn"
-        trigger={
-          <>
-            <Avatar name={email} />
-            <span className="account-email hide-mobile" style={{ maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12.5 }}>
-              {email}
-            </span>
-            <ChevronDown size={14} aria-hidden="true" />
-          </>
-        }
-      >
-        {(close) => (
-          <>
-            <div className="menu-head">{email || 'Hesap'}</div>
-            {session ? (
-              <div className="hint" style={{ padding: '0 10px 6px' }}>
-                {session.server ? session.server.imap : 'IMAP / SMTP bağlantısı'}
-              </div>
-            ) : null}
-            <div className="menu-sep" />
-            <button
-              type="button"
-              className="menu-item"
-              role="menuitem"
-              onClick={() => {
-                close();
-                go.toSettings();
-              }}
-            >
-              <Settings size={15} aria-hidden="true" />
-              Ayarlar
-            </button>
-            <button
-              type="button"
-              className="menu-item danger"
-              role="menuitem"
-              disabled={logout.isPending}
-              onClick={() => {
-                close();
-                logout.mutate();
-              }}
-            >
-              <LogOut size={15} aria-hidden="true" />
-              {logout.isPending ? 'Çıkış yapılıyor…' : 'Çıkış yap'}
-            </button>
-          </>
-        )}
-      </MenuButton>
+      <AccountMenu />
     </header>
   );
 }

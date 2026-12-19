@@ -17,7 +17,7 @@ describe('üretim güvenliği', () => {
   it('kapanışta bekleyen posta kaybolmaz, bir kez gönderilir', async () => {
     const send = vi.fn(async () => ({ messageId: 'x' }));
     const box = new Outbox({ send } as unknown as MailProvider, () => {});
-    box.enqueue({ email: 'a@b.com', password: 'x' }, { mode: 'new' } as SendInput, [], 60_000);
+    box.enqueue({ email: 'a@b.com', password: 'x' }, { mode: 'new' } as SendInput, [], 60_000, { sessionId: 's', accountId: 'a' });
     await box.close();
     expect(send).toHaveBeenCalledTimes(1);
   });

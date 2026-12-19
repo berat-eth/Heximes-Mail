@@ -15,8 +15,15 @@ export interface OutboxResult {
   error?: string;
 }
 
+/** Gönderimi başlatan oturum ve hesap: geri alma yalnız bunlara açıktır. */
+export interface OutboxOwner {
+  sessionId: string;
+  accountId: string;
+}
+
 interface Job {
   id: string;
+  owner: OutboxOwner;
   email: string;
   account: AccountCredentials;
   draft: DraftInput;
@@ -35,7 +42,7 @@ export class Outbox {
 
   constructor(
     private readonly provider: MailProvider,
-    private readonly onResult: (email: string, result: OutboxResult) => void,
+    private readonly onResult: (owner: OutboxOwner, result: OutboxResult) => void,
   ) {}
 
   enqueue(
@@ -43,12 +50,14 @@ export class Outbox {
     message: SendInput,
     attachments: ResolvedAttachment[],
     delayMs: number,
+    owner: OutboxOwner,
   ): { id: string; sendAt: number } {
     const id = randomToken(12);
     const wait = Math.max(0, delayMs);
     const { mode, ...draft } = message;
     const job: Job = {
       id,
+      owner,
       email: account.email.trim().toLowerCase(),
       account,
       draft,
@@ -72,10 +81,10 @@ export class Outbox {
     return n;
   }
 
-  cancel(email: string, id: string): CancelResult {
+  cancel(owner: OutboxOwner, id: string): CancelResult {
     const job = this.jobs.get(id);
     if (!job) return 'not-found';
-    if (job.email !== email.trim().toLowerCase()) return 'not-found';
+    if (job.owner.sessionId !== owner.sessionId || job.owner.accountId !== owner.accountId) return 'not-found';
     if (job.state === 'sending') return 'too-late';
     if (job.timer) clearTimeout(job.timer);
     this.jobs.delete(id);
@@ -89,9 +98,9 @@ export class Outbox {
     job.timer = null;
     try {
       await this.provider.send(job.account, job.draft, job.attachments, job.mode);
-      this.onResult(job.email, { sendId: id, ok: true });
+      this.onResult(job.owner, { sendId: id, ok: true });
     } catch (err) {
-      this.onResult(job.email, { sendId: id, ok: false, error: friendlyMailError(err) });
+      this.onResult(job.owner, { sendId: id, ok: false, error: friendlyMailError(err) });
     } finally {
       this.jobs.delete(id);
     }

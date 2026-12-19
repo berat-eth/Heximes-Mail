@@ -8,7 +8,8 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
+import { Editor } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import UnderlineExtension from '@tiptap/extension-underline';
@@ -38,6 +39,7 @@ import {
   isValidEmail,
   unknownPlaceholders,
   validateOutbound,
+  defaultAccountColor,
   type Address,
   type AttachmentMeta,
   type ComposeMode,
@@ -49,18 +51,18 @@ import {
 } from '@heximes/shared';
 import { useRouterState } from '@tanstack/react-router';
 import { sanitizeEmailHtml } from '@heximes/shared/sanitize';
-import { api, errorMessage } from '../lib/api';
+import { getApi, getClient, useAccountSummaries, useAccounts, useAccountId, useApi } from '../lib/accounts';
+import { errorMessage, type Api } from '../lib/api';
 import { formatFullDate, formatSize, htmlToPlain, shortAddress } from '../lib/format';
 import { useGo } from '../lib/nav';
 import {
-  sessionQuery,
   useContacts,
   useCustomer,
   useSettings,
   type ComposeSearch,
 } from '../lib/queries';
 import { useToast } from '../lib/toast';
-import { Dialog, ErrorBanner, Spinner } from './ui';
+import { AccountDot, Dialog, ErrorBanner, Spinner } from './ui';
 import { UnlockDialog, usePgpKey } from './EncryptionPanel';
 import { buildInnerMime, encryptMime, isUnlocked, type PlainPart } from '../lib/pgp';
 
@@ -123,8 +125,9 @@ async function buildInitialDraft(opts: {
   isDraft: boolean;
   settings: UserSettings;
   selfEmail: string;
+  api: Api;
 }): Promise<InitialDraft> {
-  const { mode, source, isDraft, settings, selfEmail } = opts;
+  const { mode, source, isDraft, settings, selfEmail, api } = opts;
   const signature = settings.signatureHtml ?? '';
 
   if (isDraft && source) {
@@ -236,6 +239,31 @@ async function buildInitialDraft(opts: {
   };
 }
 
+/** Yazma ve imza karşılaştırması aynı düzenleyici eklentilerini kullanır. */
+function composeExtensions(placeholder: boolean) {
+  return [
+    StarterKit.configure({ link: false, underline: false }),
+    UnderlineExtension,
+    LinkExtension.configure({
+      openOnClick: false,
+      autolink: true,
+      linkOnPaste: true,
+      HTMLAttributes: { rel: 'noopener noreferrer nofollow', target: '_blank' },
+    }),
+    ...(placeholder ? [Placeholder.configure({ placeholder: 'Postanızı yazın…' })] : []),
+  ];
+}
+
+/** HTML'in düzenleyicideki (normalleşmiş) karşılığı; imzanın değişip değişmediğini anlamak için. */
+function normalizedHtml(html: string): string {
+  const probe = new Editor({ extensions: composeExtensions(false), content: html || '<p></p>' });
+  try {
+    return probe.getHTML();
+  } finally {
+    probe.destroy();
+  }
+}
+
 function useDebounced<T>(value: T, ms: number): T {
   const [v, setV] = useState(value);
   useEffect(() => {
@@ -260,18 +288,21 @@ function RecipientField({
   value,
   onChange,
   autoFocus,
+  api,
 }: {
   id: string;
   label: string;
   value: Address[];
   onChange: (next: Address[]) => void;
   autoFocus?: boolean;
+  /** Öneriler gönderen hesabın kişilerinden gelir. */
+  api: Api;
 }) {
   const [text, setText] = useState('');
   const [focused, setFocused] = useState(false);
   const [hi, setHi] = useState(0);
   const debounced = useDebounced(text.trim(), 220);
-  const contactsQuery = useContacts(debounced, focused && debounced.length >= 2);
+  const contactsQuery = useContacts(debounced, focused && debounced.length >= 2, api);
   const suggestions = useMemo(() => {
     const q = debounced.toLocaleLowerCase('tr-TR');
     return (contactsQuery.data ?? [])
@@ -412,20 +443,35 @@ function RecipientField({
 function ComposeForm({
   initial,
   mode,
-  selfEmail,
+  accountId,
+  signature,
   quickReplies,
   onBack,
   inDrawer = false,
 }: {
   initial: InitialDraft;
   mode: ComposeMode;
-  selfEmail: string;
+  /** Postanın başladığı hesap; yeni postada "Kimden" ile değiştirilebilir. */
+  accountId: string;
+  /** Başlangıçta eklenen imza (hesap değişince değişmediyse yenisiyle değiştirilir). */
+  signature: string;
   quickReplies: QuickReply[];
   onBack: () => void;
   inDrawer?: boolean;
 }) {
-  const qc = useQueryClient();
   const toast = useToast();
+  const { accounts, active } = useAccounts();
+  const summaries = useAccountSummaries(accounts);
+  const [fromId, setFromId] = useState(accountId);
+  // Geciken işlemler (otomatik kayıt, geri alma) kendi başladıkları andaki api'yi tutar.
+  const api = getApi(fromId);
+  const qc = getClient(fromId);
+  const selfEmail = accounts.find((a) => a.id === fromId)?.email ?? '';
+  // Yanıt, ilet ve taslakta gönderen iletinin hesabıdır ve değişmez.
+  const senderFixed = mode !== 'new' || initial.draftId !== null;
+  const senderChoices = accounts.filter((a) => !a.mustChangePassword);
+  const [changingSender, setChangingSender] = useState(false);
+  const sigRef = useRef(signature);
 
   const [to, setTo] = useState<Address[]>(initial.to);
   const [cc, setCc] = useState<Address[]>(initial.cc);
@@ -445,7 +491,7 @@ function ComposeForm({
   const [warnings] = useState(initial.warnings);
   const [encrypt, setEncrypt] = useState(false);
   const [askUnlock, setAskUnlock] = useState(false);
-  const ownKey = usePgpKey().data?.key ?? null;
+  const ownKey = usePgpKey(api).data?.key ?? null;
   // Eklerin dosyaları tarayıcıda tutulur: şifreli gönderimde ekler burada şifrelenir.
   const localFilesRef = useRef(new Map<string, File>());
 
@@ -468,7 +514,7 @@ function ComposeForm({
   const recipientEmail =
     to.find((a) => isValidEmail(a.email.trim()) && a.email.trim().toLowerCase() !== selfEmail.toLowerCase())
       ?.email ?? null;
-  const customerQuery = useCustomer(recipientEmail);
+  const customerQuery = useCustomer(recipientEmail, api);
 
   const recipientEmails = useMemo(
     () =>
@@ -476,7 +522,7 @@ function ComposeForm({
     [to, cc, bcc],
   );
   const keysQuery = useQuery({
-    queryKey: ['pgp', 'lookup', recipientEmails],
+    queryKey: ['pgp', 'lookup', fromId, recipientEmails],
     queryFn: () => api.pgpLookup(recipientEmails),
     enabled: encrypt && recipientEmails.length > 0,
     staleTime: 5 * 60_000,
@@ -514,21 +560,12 @@ function ComposeForm({
     }
     if (plainText.trim() === '') return false;
     if (initial.draftId) return true;
-    return plainText.length > 0;
+    // Kendiliğinden eklenen imza tek başına yazılmış içerik sayılmaz.
+    return plainText.trim() !== htmlToPlain(sigRef.current).trim();
   }, [subject, to.length, cc.length, bcc.length, attachments.length, plainText, initial.draftId]);
 
   const editor = useEditor({
-    extensions: [
-      StarterKit.configure({ link: false, underline: false }),
-      UnderlineExtension,
-      LinkExtension.configure({
-        openOnClick: false,
-        autolink: true,
-        linkOnPaste: true,
-        HTMLAttributes: { rel: 'noopener noreferrer nofollow', target: '_blank' },
-      }),
-      Placeholder.configure({ placeholder: 'Postanızı yazın…' }),
-    ],
+    extensions: composeExtensions(true),
     content: initial.html || '<p></p>',
     immediatelyRender: false,
     editorProps: {
@@ -545,8 +582,8 @@ function ComposeForm({
     },
   });
 
-  // Taslak otomatik kaydı: içerik değiştikten 1,5 sn sonra kaydeder.
-  useEffect(() => {
+  // Taslağı hemen kaydeder. İstek, başladığı andaki hesabın api'siyle gider; hesap sonradan değişse de kaymaz.
+  const saveNow = useCallback(() => {
     if (
       savingRef.current ||
       sentRef.current ||
@@ -558,36 +595,57 @@ function ComposeForm({
     ) {
       return;
     }
-    const timer = window.setTimeout(() => {
-      if (savingRef.current || sentRef.current || sending) return;
-      savingRef.current = true;
-      dirtyRef.current = false;
-      setSaveState('saving');
-      const payload = buildDraftInput();
-      const request = api
-        .saveDraft(payload)
-        .then((res) => {
-          draftIdRef.current = res.id;
-          if (sentRef.current) return;
-          setSaveState('saved');
-          void qc.invalidateQueries({ queryKey: ['folders'] });
-          void qc.invalidateQueries({ queryKey: ['conversations', 'drafts'] });
-        })
-        .catch((err: unknown) => {
-          if (sentRef.current) return;
-          dirtyRef.current = true;
-          setSaveState('error');
-          setFormError(`Taslak kaydedilemedi: ${errorMessage(err)}`);
-        })
-        .finally(() => {
-          savingRef.current = false;
-          saveInFlightRef.current = null;
-          if (dirtyRef.current && !sentRef.current && !sending) setTick((t) => t + 1);
-        });
-      saveInFlightRef.current = request;
-    }, 1500);
+    savingRef.current = true;
+    dirtyRef.current = false;
+    setSaveState('saving');
+    const request = api
+      .saveDraft(buildDraftInput())
+      .then((res) => {
+        draftIdRef.current = res.id;
+        if (sentRef.current) return;
+        setSaveState('saved');
+        void qc.invalidateQueries({ queryKey: ['folders'] });
+        void qc.invalidateQueries({ queryKey: ['conversations', 'drafts'] });
+      })
+      .catch((err: unknown) => {
+        if (sentRef.current) return;
+        dirtyRef.current = true;
+        setSaveState('error');
+        setFormError(`Taslak kaydedilemedi: ${errorMessage(err)}`);
+      })
+      .finally(() => {
+        savingRef.current = false;
+        saveInFlightRef.current = null;
+        if (dirtyRef.current && !sentRef.current && !sending) setTick((t) => t + 1);
+      });
+    saveInFlightRef.current = request;
+  }, [api, qc, sending, encrypt, uploading, hasMeaningfulContent, buildDraftInput]);
+  const saveNowRef = useRef(saveNow);
+  saveNowRef.current = saveNow;
+
+  // Taslak otomatik kaydı: içerik değiştikten 1,5 sn sonra kaydeder.
+  useEffect(() => {
+    if (!dirtyRef.current) return;
+    const timer = window.setTimeout(() => saveNowRef.current(), 1500);
     return () => window.clearTimeout(timer);
-  }, [tick, sending, encrypt, uploading, hasMeaningfulContent, buildDraftInput, qc]);
+  }, [tick, sending, encrypt, uploading]);
+
+  // Etkin hesap değişince ya da sekme gizlenince/kapanınca bekleyen taslak hemen kendi hesabına kaydedilir.
+  useEffect(() => {
+    saveNowRef.current();
+  }, [active.id]);
+  useEffect(() => {
+    const flush = () => saveNowRef.current();
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onHide);
+    };
+  }, []);
 
   // Yazma sırasında tarayıcıdan ayrılmayı uyar (Taslak zaten kaydediliyorsa yine de sorulur).
   useEffect(() => {
@@ -725,8 +783,79 @@ function ComposeForm({
     editor.chain().focus().extendMarkRange('link').setLink({ href: safe }).run();
   };
 
+  /**
+   * Gönderen hesabı değiştirir: taslak önce yeni hesaba kaydedilir, ancak o başarılıysa eskisi silinir.
+   * İmza kullanıcı dokunmadıysa yeni hesabın imzasıyla değişir; ekler (oturuma bağlı) korunur.
+   */
+  const changeSender = async (nextId: string) => {
+    if (nextId === fromId || changingSender || sending || sentRef.current) return;
+    setChangingSender(true);
+    savingRef.current = true;
+    setFormError(null);
+    const fromApi = api;
+    const toApi = getApi(nextId);
+    try {
+      if (saveInFlightRef.current) {
+        try {
+          await saveInFlightRef.current;
+        } catch {
+          // Devam eden kayıt başarısızsa yeni hesaba yine de kaydedilir.
+        }
+      }
+      const oldDraftId = draftIdRef.current;
+      if (!encrypt && (oldDraftId || hasMeaningfulContent())) {
+        // Kayıt sürerken yazılanlar yeniden "kaydedilmemiş" sayılır.
+        dirtyRef.current = false;
+        const res = await toApi.saveDraft({ ...buildDraftInput(), draftId: undefined }).catch((err: unknown) => {
+          dirtyRef.current = true;
+          throw err;
+        });
+        draftIdRef.current = res.id;
+        setSaveState('saved');
+        if (oldDraftId) {
+          try {
+            await fromApi.deleteDraft(oldDraftId);
+          } catch {
+            toast.push({ message: 'Önceki hesaptaki taslak silinemedi. Taslaklar klasöründen silebilirsiniz.', tone: 'error' });
+          }
+        }
+        for (const id of [fromId, nextId]) {
+          void getClient(id).invalidateQueries({ queryKey: ['folders'] });
+          void getClient(id).invalidateQueries({ queryKey: ['conversations', 'drafts'] });
+        }
+      } else {
+        // Eski hesabın taslak kimliği yeni hesapta başka bir postayı gösterebilir.
+        draftIdRef.current = null;
+      }
+      if (editor && initial.draftId === null) {
+        try {
+          const next = (await toApi.settings()).signatureHtml ?? '';
+          const oldSig = normalizedHtml(sigRef.current);
+          const current = editor.getHTML();
+          // İmza düzenlenmişse ya da başa yazılmamışsa dokunulmaz.
+          if (current.startsWith(oldSig)) {
+            editor.commands.setContent(normalizedHtml(next) + current.slice(oldSig.length), { emitUpdate: false });
+            setHtml(editor.getHTML());
+            sigRef.current = next;
+            // Henüz bir şey yazılmadıysa yalnız imza için taslak oluşturulmaz.
+            if (draftIdRef.current) touch();
+          }
+        } catch {
+          // İmza alınamazsa metin olduğu gibi kalır.
+        }
+      }
+      setFromId(nextId);
+    } catch (err) {
+      setFormError(`Gönderen değiştirilemedi: ${errorMessage(err)}`);
+    } finally {
+      savingRef.current = false;
+      setChangingSender(false);
+      if (dirtyRef.current) setTick((t) => t + 1);
+    }
+  };
+
   const handleDeleteDraft = async () => {
-    if (sentRef.current || sending) return;
+    if (sentRef.current || sending || changingSender) return;
     sentRef.current = true;
     try {
       if (saveInFlightRef.current) {
@@ -751,7 +880,7 @@ function ComposeForm({
   };
 
   const handleClose = async () => {
-    if (sentRef.current || sending) return;
+    if (sentRef.current || sending || changingSender) return;
     if (encrypt) {
       if (hasMeaningfulContent() && !window.confirm('Şifreli postalar taslak olarak kaydedilmez. Yazdıklarınız silinsin mi?')) {
         return;
@@ -857,12 +986,12 @@ function ComposeForm({
     const mime = buildInnerMime({ subject: input.subject, html: input.html, text: input.text, attachments: parts });
     // Kendi anahtarına da şifrelenir: Gönderilenler'deki kopyayı okuyabilmeniz için.
     const keys = [...lookup.items.map((k) => k.publicKey as string), ownKey.publicKey];
-    const encrypted = await encryptMime(mime, keys);
+    const encrypted = await encryptMime(mime, keys, ownKey.fingerprint);
     return { ...input, html: '', text: '', attachmentIds: [], encrypted };
   };
 
   const doSend = async (bypassWarning = false) => {
-    if (sending || sentRef.current) return;
+    if (sending || sentRef.current || changingSender) return;
     setFormError(null);
     if (uploading > 0) {
       setFormError('Dosyalar hâlâ yükleniyor. Lütfen yüklemenin bitmesini bekleyin.');
@@ -1045,9 +1174,43 @@ function ComposeForm({
           ) : null}
 
           <div className="compose-line">
+            {senderFixed || senderChoices.length < 2 ? (
+              <>
+                <span className="from-label">Kimden</span>
+                <span className="from-fixed">
+                  <AccountDot
+                    color={summaries.get(fromId)?.color ?? defaultAccountColor(fromId)}
+                    name={selfEmail}
+                    size="sm"
+                  />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{selfEmail}</span>
+                </span>
+              </>
+            ) : (
+              <>
+                <label htmlFor="c-from">Kimden</label>
+                <select
+                  id="c-from"
+                  className="field from-select"
+                  value={fromId}
+                  disabled={sending || uploading > 0 || changingSender}
+                  onChange={(e) => void changeSender(e.target.value)}
+                >
+                  {senderChoices.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.email}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+          </div>
+
+          <div className="compose-line">
             <label htmlFor="c-to">Kime</label>
             <RecipientField
               id="c-to"
+              api={api}
               label="Kime"
               value={to}
               autoFocus={!initial.draftId}
@@ -1085,6 +1248,7 @@ function ComposeForm({
               <label htmlFor="c-cc">Bilgi</label>
               <RecipientField
                 id="c-cc"
+              api={api}
                 label="Bilgi (Cc)"
                 value={cc}
                 onChange={(v) => {
@@ -1100,6 +1264,7 @@ function ComposeForm({
               <label htmlFor="c-bcc">Gizli</label>
               <RecipientField
                 id="c-bcc"
+              api={api}
                 label="Gizli (Bcc)"
                 value={bcc}
                 onChange={(v) => {
@@ -1365,7 +1530,9 @@ export function ComposePage({
     else go.toMail({ folder: fromFolder });
   };
 
-  const { data: session } = useQuery(sessionQuery);
+  const api = useApi();
+  const accountId = useAccountId();
+  const { accounts } = useAccounts();
   const settingsQuery = useSettings();
   const sourceQuery = useQuery({
     queryKey: ['message', sourceId],
@@ -1379,7 +1546,7 @@ export function ComposePage({
   const [initError, setInitError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
 
-  const selfEmail = session?.user.email ?? '';
+  const selfEmail = accounts.find((a) => a.id === accountId)?.email ?? '';
 
   useEffect(() => {
     if (!settingsQuery.data || !selfEmail) return;
@@ -1394,6 +1561,7 @@ export function ComposePage({
           isDraft,
           settings: settingsQuery.data as UserSettings,
           selfEmail,
+          api,
         });
         if (!cancelled) setInitial(draft);
       } catch (err) {
@@ -1404,7 +1572,7 @@ export function ComposePage({
     return () => {
       cancelled = true;
     };
-  }, [settingsQuery.data, sourceQuery.data, sourceId, mode, isDraft, selfEmail, nonce]);
+  }, [settingsQuery.data, sourceQuery.data, sourceId, mode, isDraft, selfEmail, nonce, api]);
 
   const retry = () => {
     setInitError(null);
@@ -1471,7 +1639,8 @@ export function ComposePage({
       key={`${mode}-${sourceId ?? 'new'}-${initial.draftId ?? 'x'}`}
       initial={initial}
       mode={mode}
-      selfEmail={selfEmail}
+      accountId={accountId}
+      signature={settingsQuery.data?.signatureHtml ?? ''}
       quickReplies={settingsQuery.data?.quickReplies ?? []}
       onBack={back}
       inDrawer={inDrawer}

@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { useAccountsOptional } from './accounts';
 import { useComposeDrawer } from './compose';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
 import type { ComposeSearch, MailSearch } from './queries';
@@ -21,6 +22,7 @@ export function useGo(): Go {
   const raw = navigate as unknown as RawNavigate;
   const drawer = useComposeDrawer();
   const openDrawer = drawer?.open;
+  const activeId = useAccountsOptional()?.active.id;
   return useMemo<Go>(
     () => ({
       toMail: (search) => {
@@ -30,13 +32,16 @@ export function useGo(): Go {
         void raw({ to: '/posta', search, replace: true });
       },
       // Uygulama kabuğundayken yazma ekranı sağdaki panelde açılır; dışında tam sayfa /yaz kullanılır.
+      // Yazılan postanın hesabı açıldığı andaki etkin hesaptır; sonradan hesap değişse de sabit kalır.
       toCompose: (search) => {
-        if (openDrawer) openDrawer(search);
-        else void raw({ to: '/yaz', search: search ?? {} });
+        const withAccount = { ...search, hesap: search?.hesap ?? activeId };
+        if (openDrawer) openDrawer(withAccount);
+        else void raw({ to: '/yaz', search: withAccount });
       },
       toComposeReplace: (search) => {
-        if (openDrawer) openDrawer(search);
-        else void raw({ to: '/yaz', search: search ?? {}, replace: true });
+        const withAccount = { ...search, hesap: search?.hesap ?? activeId };
+        if (openDrawer) openDrawer(withAccount);
+        else void raw({ to: '/yaz', search: withAccount, replace: true });
       },
       toSettings: () => {
         void raw({ to: '/ayarlar' });
@@ -48,7 +53,7 @@ export function useGo(): Go {
         void raw({ to: '/sifre-degistir', replace: true });
       },
     }),
-    [raw, openDrawer],
+    [raw, openDrawer, activeId],
   );
 }
 

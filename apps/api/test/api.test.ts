@@ -3,6 +3,7 @@ import { encodeConversationId, threadKeyFor } from '@heximes/shared';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import * as openpgp from 'openpgp';
 import { buildApp } from '../src/app';
+import { accountIdFor } from '../src/lib/account';
 import type { AppConfig } from '../src/config';
 import { createFakeCommerceProvider } from './support/fake-commerce';
 import { FakeMailProvider } from './support/fake-mail/provider';
@@ -97,7 +98,7 @@ describe('Heximes Mail API', () => {
         payload: { email: 'destek@yesilvadi.com', password: 'demo1234', server },
       });
       expect(res.statusCode, res.body).toBe(200);
-      expect(res.json().server).toEqual({ imap: 'imap.gmail.com', smtp: 'smtp.gmail.com' });
+      expect(res.json().accounts[0].server).toEqual({ imap: 'imap.gmail.com', smtp: 'smtp.gmail.com' });
     });
 
     it('iç ağ adresleri ve posta dışı portlar girişte reddedilir', async () => {
@@ -175,7 +176,9 @@ describe('Heximes Mail API', () => {
       expect(setCookie).toContain('SameSite=Strict');
       expect(setCookie).toContain('Path=/');
       expect(setCookie).not.toContain('Domain=');
-      expect(res.json().user).toEqual({ email: 'info@yesilvadi.com', mustChangePassword: false });
+      expect(res.json().accounts).toEqual([
+        { id: accountIdFor('info@yesilvadi.com'), email: 'info@yesilvadi.com', mustChangePassword: false },
+      ]);
       expect(typeof res.json().csrfToken).toBe('string');
     });
 
@@ -215,7 +218,7 @@ describe('Heximes Mail API', () => {
     it('oturum bilgisi çerezle döner, çıkışta geçersizleşir', async () => {
       const session = await app.inject({ method: 'GET', url: '/api/auth/session', headers: { cookie: info.cookie } });
       expect(session.statusCode).toBe(200);
-      expect(session.json().user.email).toBe('info@yesilvadi.com');
+      expect(session.json().accounts[0].email).toBe('info@yesilvadi.com');
       expect(session.json().provider).toBe('test');
 
       const out = await app.inject({ method: 'POST', url: '/api/auth/logout', headers: mutHeaders(info) });
@@ -265,7 +268,7 @@ describe('Heximes Mail API', () => {
         payload: { currentPassword: 'ilk-giris-2026', newPassword: 'yeni-sifre-2026', confirmPassword: 'yeni-sifre-2026' },
       });
       expect(ok.statusCode, ok.body).toBe(200);
-      expect(ok.json().user.mustChangePassword).toBe(false);
+      expect(ok.json().accounts[0].mustChangePassword).toBe(false);
       const allowed = await app.inject({ method: 'GET', url: '/api/folders', headers: { cookie: yeni.cookie } });
       expect(allowed.statusCode).toBe(200);
       const oldPass = await app.inject({

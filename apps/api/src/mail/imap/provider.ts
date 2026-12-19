@@ -32,6 +32,7 @@ import {
   type WatchHandle,
   type MailServerSettings,
 } from '@heximes/shared';
+import { connectionKey } from '../../lib/account';
 import { randomToken } from '../../lib/crypto';
 import { MailError } from '../../lib/errors';
 import { resolveCustomEndpoint, trustedTarget, type ConnectTarget } from '../../lib/server-guard';
@@ -1004,7 +1005,8 @@ export class ImapMailProvider implements MailProvider {
   }
 
   async getContacts(account: AccountCredentials, query: string): Promise<Address[]> {
-    const key = account.email.trim().toLowerCase();
+    const self = account.email.trim().toLowerCase();
+    const key = connectionKey(account);
     const cached = this.contactCache.get(key);
     let all: Address[];
     if (cached && Date.now() - cached.at < 60_000) {
@@ -1027,7 +1029,7 @@ export class ImapMailProvider implements MailProvider {
               const list = [...envelopeAddresses(env?.from), ...envelopeAddresses(env?.to), ...envelopeAddresses(env?.cc)];
               for (const a of list) {
                 const k = a.email.toLowerCase();
-                if (seen.has(k) || k === key) continue;
+                if (seen.has(k) || k === self) continue;
                 seen.add(k);
                 out.push(a);
               }

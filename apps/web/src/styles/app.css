@@ -543,3 +543,36 @@ textarea.field { height: auto; padding: 8px 10px; line-height: 1.5; resize: vert
 .session-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .session-row:last-child { border-bottom: 0; }
 .settings-inner > .row { margin-bottom: 4px; }
+
+/* ---------- hesaplar ---------- */
+.acct-dot {
+  width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 700; color: var(--acct-ink); background: var(--acct-0);
+}
+.acct-dot.sm { width: 18px; height: 18px; font-size: 10px; }
+.acct-dot[data-c="1"] { background: var(--acct-1); }
+.acct-dot[data-c="2"] { background: var(--acct-2); }
+.acct-dot[data-c="3"] { background: var(--acct-3); }
+.acct-dot[data-c="4"] { background: var(--acct-4); }
+.acct-dot[data-c="5"] { background: var(--acct-5); }
+.acct-dot[data-c="6"] { background: var(--acct-6); }
+.acct-dot[data-c="7"] { background: var(--acct-7); }
+.account-email { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.account-menu { min-width: 272px; max-width: 100%; display: flex; flex-direction: column; }
+.account-item { padding: 8px 10px; }
+.account-item[aria-checked="true"] { background: var(--accent-soft); }
+.account-item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.account-item-text strong { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-item-text small { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-item .rail-badge { flex-shrink: 0; min-width: 20px; height: 18px; padding: 0 6px; border-radius: 9px; background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+.acct-swatches { display: flex; gap: 8px; flex-wrap: wrap; }
+.acct-swatch { width: 32px; height: 32px; border-radius: 50%; border: 2px solid transparent; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: transparent; }
+.acct-swatch[aria-pressed="true"] { border-color: var(--ink); }
+.acct-note { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 12.5px; background: var(--warn-bg); color: var(--warn-ink); border-bottom: 1px solid var(--warn-border); }
+.acct-tag { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-size: 11.5px; color: var(--muted); }
+.acct-tag .acct-dot { width: 14px; height: 14px; font-size: 8px; }
+.acct-tag span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compose-line .from-select { flex: 1; min-width: 0; }
+.compose-line .from-fixed { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compose-line > .from-label { width: 56px; flex-shrink: 0; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.compose-drawer .compose-line > .from-label { width: 48px; }

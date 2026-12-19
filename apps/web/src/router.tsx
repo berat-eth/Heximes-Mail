@@ -8,7 +8,10 @@ import {
   createRouter,
   redirect,
   useRouter,
+  useRouterState,
 } from '@tanstack/react-router';
+import { AccountScope, AccountsProvider, endLocalSession, pickActive, useAccountsOptional } from './lib/accounts';
+import { fetchSession } from './lib/api';
 import { AppShell } from './components/AppShell';
 import { ChangePasswordPage, LoginPage } from './components/AuthPages';
 import { ComposePage } from './components/ComposePage';
@@ -53,6 +56,7 @@ function parseComposeSearch(raw: Record<string, unknown>): ComposeSearch {
     replyTo: str(raw.replyTo),
     draftId: str(raw.draftId),
     from: str(raw.from),
+    hesap: str(raw.hesap),
   };
 }
 
@@ -139,23 +143,61 @@ function RootComponent() {
   const toast = useToast();
 
   useEffect(() => {
+    let checking = false;
+    // 401 tüm oturumun bittiği anlamına gelir; ama oturum anahtarı yenilenirken (hesap ekleme) uçuştaki
+    // bir istek de 401 alabilir. Önce oturum gerçekten bitti mi diye bakılır.
     const onUnauthorized = () => {
-      qc.clear();
-      qc.setQueryData(['session'], null);
-      if (router.state.location.pathname !== '/giris') {
-        toast.push({
-          message: 'Oturumunuz sona erdi. Lütfen yeniden giriş yapın.',
-          tone: 'error',
+      if (checking) return;
+      checking = true;
+      void fetchSession()
+        .catch(() => undefined)
+        .then((info) => {
+          if (info === undefined) return;
+          if (info) {
+            qc.setQueryData(['session'], info);
+            return;
+          }
+          endLocalSession();
+          qc.clear();
+          qc.setQueryData(['session'], null);
+          if (router.state.location.pathname !== '/giris') {
+            toast.push({
+              message: 'Oturumunuz sona erdi. Lütfen yeniden giriş yapın.',
+              tone: 'error',
+            });
+          }
+          const raw = router.navigate as unknown as (opts: Record<string, unknown>) => unknown;
+          void raw({ to: '/giris', replace: true });
+        })
+        .finally(() => {
+          checking = false;
         });
-      }
-      const raw = router.navigate as unknown as (opts: Record<string, unknown>) => unknown;
-      void raw({ to: '/giris', replace: true });
     };
     window.addEventListener('hp-unauthorized', onUnauthorized);
     return () => window.removeEventListener('hp-unauthorized', onUnauthorized);
   }, [qc, router, toast]);
 
   return <Outlet />;
+}
+
+/** Tam sayfa yazma ekranı: posta, adres çubuğundaki (yoksa etkin) hesabın bağlamında yazılır. */
+function ComposeRoute() {
+  return (
+    <AccountsProvider>
+      <ComposeRouteInner />
+    </AccountsProvider>
+  );
+}
+
+function ComposeRouteInner() {
+  const accounts = useAccountsOptional()!;
+  const hesap = useRouterState({ select: (s) => (s.location.search as ComposeSearch).hesap });
+  const id = accounts.accounts.find((a) => a.id === hesap)?.id ?? accounts.active.id;
+  return (
+    <AccountScope key={id} id={id}>
+      <ComposePage />
+    </AccountScope>
+  );
 }
 
 export function createAppRouter(queryClient: QueryClient) {
@@ -172,7 +214,7 @@ export function createAppRouter(queryClient: QueryClient) {
     beforeLoad: async ({ context }) => {
       const session = await context.queryClient.ensureQueryData(sessionQuery);
       if (session) {
-        throw redirect({ to: session.user.mustChangePassword ? '/sifre-degistir' : '/posta' } as never);
+        throw redirect({ to: pickActive(session.accounts)?.mustChangePassword ? '/sifre-degistir' : '/posta' } as never);
       }
     },
   });
@@ -184,7 +226,7 @@ export function createAppRouter(queryClient: QueryClient) {
     beforeLoad: async ({ context }) => {
       const session = await context.queryClient.ensureQueryData(sessionQuery);
       if (!session) throw redirect({ to: '/giris' } as never);
-      if (!session.user.mustChangePassword) throw redirect({ to: '/posta' } as never);
+      if (!pickActive(session.accounts)?.mustChangePassword) throw redirect({ to: '/posta' } as never);
     },
   });
 
@@ -195,7 +237,7 @@ export function createAppRouter(queryClient: QueryClient) {
     beforeLoad: async ({ context }) => {
       const session = await context.queryClient.ensureQueryData(sessionQuery);
       if (!session) throw redirect({ to: '/giris' } as never);
-      if (session.user.mustChangePassword) throw redirect({ to: '/sifre-degistir' } as never);
+      if (pickActive(session.accounts)?.mustChangePassword) throw redirect({ to: '/sifre-degistir' } as never);
       return { session };
     },
   });
@@ -225,11 +267,11 @@ export function createAppRouter(queryClient: QueryClient) {
     getParentRoute: () => rootRoute,
     path: '/yaz',
     validateSearch: (search: Record<string, unknown>): ComposeSearch => parseComposeSearch(search),
-    component: ComposePage,
+    component: ComposeRoute,
     beforeLoad: async ({ context }) => {
       const session = await context.queryClient.ensureQueryData(sessionQuery);
       if (!session) throw redirect({ to: '/giris' } as never);
-      if (session.user.mustChangePassword) throw redirect({ to: '/sifre-degistir' } as never);
+      if (pickActive(session.accounts)?.mustChangePassword) throw redirect({ to: '/sifre-degistir' } as never);
     },
   });
 

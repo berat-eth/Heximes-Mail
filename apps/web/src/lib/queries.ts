@@ -11,23 +11,22 @@ import type {
   MessageDetail,
   Page,
   SearchQuery,
-  SessionInfo,
   SessionListItem,
   UserSettings,
 } from '@heximes/shared';
-import { api, fetchSession } from './api';
+import { sessionApi, type Api } from './api';
+import { useApi } from './accounts';
 
-export const sessionQuery = {
-  queryKey: ['session'] as const,
-  queryFn: fetchSession,
-  staleTime: Infinity,
-  retry: false,
-};
+export { sessionQuery } from './root-client';
+
+/** Birleşik gelen kutusunun özel klasör kimliği (adres çubuğunda `folder`). */
+export const UNIFIED_FOLDER = '_tum';
 
 /** IDLE yalnız gelen kutusunu izler; diğer klasörler ve başka cihazlardaki değişiklikler için. */
 const LIVE_REFRESH_MS = 45_000;
 
 export function useFolders() {
+  const api = useApi();
   return useQuery({
     queryKey: ['folders'],
     queryFn: async () => (await api.folders()).items,
@@ -40,6 +39,7 @@ export function useFolders() {
 export type ConvPages = InfiniteData<Page<ConversationSummary>, string | null>;
 
 export function useConversations(folder: string, enabled = true) {
+  const api = useApi();
   return useInfiniteQuery({
     queryKey: ['conversations', folder],
     queryFn: ({ pageParam }) => api.conversations(folder, pageParam),
@@ -51,6 +51,7 @@ export function useConversations(folder: string, enabled = true) {
 }
 
 export function useSearchConversations(query: SearchQuery, enabled: boolean) {
+  const api = useApi();
   return useInfiniteQuery({
     queryKey: ['search', query],
     queryFn: ({ pageParam }) => api.search({ ...query, cursor: pageParam }),
@@ -61,6 +62,7 @@ export function useSearchConversations(query: SearchQuery, enabled: boolean) {
 }
 
 export function useConversation(id: string | null) {
+  const api = useApi();
   return useQuery({
     queryKey: ['conversation', id],
     queryFn: () => api.conversation(id!),
@@ -70,11 +72,14 @@ export function useConversation(id: string | null) {
   });
 }
 
-export function useSettings() {
-  return useQuery<UserSettings>({ queryKey: ['settings'], queryFn: api.settings });
+export function useSettings(forApi?: Api) {
+  const ctx = useApi();
+  const api = forApi ?? ctx;
+  return useQuery<UserSettings>({ queryKey: ['settings', api.accountId], queryFn: api.settings });
 }
 
 export function useSessions() {
+  const api = useApi();
   return useQuery<SessionListItem[]>({
     queryKey: ['sessions'],
     queryFn: async () => (await api.sessions()).items,
@@ -82,12 +87,14 @@ export function useSessions() {
 }
 
 export function useMeta() {
-  return useQuery({ queryKey: ['meta'], queryFn: api.meta, staleTime: Infinity });
+  return useQuery({ queryKey: ['meta'], queryFn: sessionApi.meta, staleTime: Infinity });
 }
 
-export function useCustomer(email: string | null) {
+export function useCustomer(email: string | null, forApi?: Api) {
+  const ctx = useApi();
+  const api = forApi ?? ctx;
   return useQuery<CustomerProfile | null>({
-    queryKey: ['customer', email],
+    queryKey: ['customer', api.accountId, email],
     queryFn: async () => (await api.customer(email!)).customer,
     enabled: Boolean(email),
     staleTime: 30_000,
@@ -95,17 +102,15 @@ export function useCustomer(email: string | null) {
   });
 }
 
-export function useContacts(query: string, enabled: boolean) {
+export function useContacts(query: string, enabled: boolean, forApi?: Api) {
+  const ctx = useApi();
+  const api = forApi ?? ctx;
   return useQuery({
-    queryKey: ['contacts', query],
+    queryKey: ['contacts', api.accountId, query],
     queryFn: async () => (await api.contacts(query)).items,
     enabled,
     staleTime: 60_000,
   });
-}
-
-export function sessionInfoFromCache(qc: QueryClient): SessionInfo | null | undefined {
-  return qc.getQueryData<SessionInfo | null>(['session']);
 }
 
 export type ConvUpdater = (c: ConversationSummary) => ConversationSummary | null;
@@ -219,8 +224,6 @@ export interface ComposeSearch {
   replyTo?: string;
   draftId?: string;
   from?: string;
-}
-
-export function sessionQueryKey() {
-  return ['session'] as const;
+  /** Yazılan postanın hesabı (yanıt/taslakta iletinin hesabı); yoksa etkin hesap. */
+  hesap?: string;
 }

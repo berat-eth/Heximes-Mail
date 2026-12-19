@@ -1,5 +1,6 @@
 import Fastify, {
   type FastifyInstance,
+  type FastifyReply,
   type FastifyRequest,
   type FastifyServerOptions,
 } from 'fastify';
@@ -10,7 +11,9 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { z, ZodError } from 'zod';
 import {
+  ACCOUNT_COLORS,
   LIMITS,
+  MAX_ACCOUNTS,
   hasHeaderBreak,
   isValidEmail,
   normalizeEmail,
@@ -32,6 +35,7 @@ import {
   type MailProvider,
   type SearchQuery,
   type SendInput,
+  type SessionAccount,
   type SessionInfo,
   type SessionListItem,
   type SessionRecord,
@@ -39,15 +43,16 @@ import {
   type WatchHandle,
 } from '@heximes/shared';
 import { loadConfig, type AppConfig } from './config';
+import { accountIdFor, connectionKey } from './lib/account';
 import { randomToken, safeEqual, sha256Hex } from './lib/crypto';
 import { KeyError, MAX_ARMORED_KEY, discoverPublicKey, parsePublicKey, validateOwnKeyPair } from './lib/pgp-keys';
 import { hostAllowed, normalizeHost, settingsProblem } from './lib/server-guard';
 import { AppError, MailError, errors } from './lib/errors';
 import { PREVIEW_MIME, sniffPreview } from './lib/preview';
 import { createMailProvider } from './mail/factory';
-import { Outbox } from './mail/outbox';
+import { Outbox, type OutboxOwner } from './mail/outbox';
 import { fetchRemoteImage } from './media/proxy';
-import { createStores, type Stores } from './stores';
+import { createStores, type Stores, type StoredCredential } from './stores';
 
 export const SESSION_COOKIE = '__Host-hp_session';
 const CSRF_HEADER_VALUE = 'heximes-posta';
@@ -82,11 +87,20 @@ const APP_CSP = [
 
 declare module 'fastify' {
   interface FastifyRequest {
-    auth: { session: SessionRecord } | null;
+    auth: { session: SessionRecord; account: SessionAccount | null } | null;
   }
 }
 
 type Subscriber = (event: MailEvent) => void;
+
+/** Açık bir SSE akışı: oturumun tüm hesaplarının olaylarını taşır, hesap kimliğiyle etiketler. */
+interface SseStream {
+  sessionId: string;
+  /** hesap kimliği → aboneliği bırakan işlev */
+  subs: Map<string, () => void>;
+  send(accountId: string, event: string, data: Record<string, unknown>): void;
+  close(): void;
+}
 
 class EventHub {
   private readonly subs = new Map<string, Set<Subscriber>>();
@@ -297,8 +311,11 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   // Gerçek ERP / e-ticaret bağlantısı eklenene kadar müşteri paneli boş döner.
   const commerce: CommerceProvider = opts.commerce ?? { getCustomer: async () => null };
   const hub = new EventHub();
-  const outbox = new Outbox(provider, (email, result) => {
-    hub.broadcast(email, { type: 'sent', sendId: result.sendId, ok: result.ok, error: result.error });
+  const streams = new Map<string, Set<SseStream>>();
+  const outbox = new Outbox(provider, (owner, result) => {
+    for (const st of streams.get(owner.sessionId) ?? []) {
+      st.send(owner.accountId, 'sent', { sendId: result.sendId, ok: result.ok, error: result.error });
+    }
   });
   const watches = new Map<string, WatchHandle>();
   const watchTasks = new Map<string, Promise<void>>();
@@ -369,11 +386,12 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
       if (rec) {
         const now = Date.now();
         if (now - rec.lastSeen > 30_000) {
+          // Oturumun ve içindeki her hesap sırrının süresi birlikte uzar.
           await stores.sessions.touch(id, now, config.sessionTtlMs);
-          await stores.credentials.touch(rec.email, config.sessionTtlMs);
+          await Promise.all(rec.accounts.map((a) => stores.credentials.touch(id, a.email, config.sessionTtlMs)));
           rec.lastSeen = now;
         }
-        request.auth = { session: rec };
+        request.auth = { session: rec, account: null };
       }
     }
 
@@ -453,9 +471,32 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   const requireAuth = async (request: FastifyRequest): Promise<void> => {
     if (!request.auth) throw errors.unauthorized();
   };
-  const requireActiveSession = async (request: FastifyRequest): Promise<void> => {
-    if (!request.auth) throw errors.unauthorized();
-    if (request.auth.session.mustChangePassword) {
+  // İstek hangi hesap için? Başlık (x-hp-account) ya da tarayıcının başlıksız açtığı adresler için `hesap`
+  // sorgu parametresi. Tek yerde çözülür; belirsizse asla başka hesaba düşülmez.
+  const resolveAccount = async (request: FastifyRequest): Promise<void> => {
+    const auth = request.auth;
+    if (!auth) throw errors.unauthorized();
+    const header = request.headers['x-hp-account'];
+    const query = (request.query as Record<string, unknown> | undefined)?.hesap;
+    if (Array.isArray(header) || (query !== undefined && typeof query !== 'string')) {
+      throw errors.badRequest('Hesap bilgisi geçersiz.');
+    }
+    if (header !== undefined && query !== undefined && header !== query) {
+      throw errors.badRequest('Hesap bilgisi tutarsız.');
+    }
+    const id = header ?? query;
+    const accounts = auth.session.accounts;
+    if (id === undefined) {
+      if (accounts.length !== 1) throw new AppError(400, 'ACCOUNT_REQUIRED', 'İşlemin hangi hesap için yapılacağı belirtilmedi.');
+      auth.account = accounts[0]!;
+      return;
+    }
+    const found = accounts.find((a) => a.id === id);
+    if (!found) throw new AppError(403, 'ACCOUNT_NOT_IN_SESSION', 'Bu hesap oturumunuzda bulunmuyor. Lütfen hesabı yeniden ekleyin.');
+    auth.account = found;
+  };
+  const requireActiveAccount = async (request: FastifyRequest): Promise<void> => {
+    if (request.auth?.account?.mustChangePassword) {
       throw new AppError(
         403,
         'PASSWORD_CHANGE_REQUIRED',
@@ -463,29 +504,81 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
       );
     }
   };
-  const activePre = [requireAuth, requireActiveSession];
+  const accountPre = [requireAuth, resolveAccount];
+  const activePre = [requireAuth, resolveAccount, requireActiveAccount];
+  const acct = (request: FastifyRequest): SessionAccount => request.auth!.account!;
 
   const sessionInfo = (session: SessionRecord): SessionInfo => ({
-    user: { email: session.email, mustChangePassword: session.mustChangePassword },
+    accounts: session.accounts,
     csrfToken: session.csrfToken,
     provider: provider.kind,
-    ...(session.server ? { server: session.server } : {}),
   });
 
   const displayNameFor = async (email: string): Promise<string> =>
     normalizeSettings(await stores.settings.get(email)).displayName;
 
-  const accountFor = async (request: FastifyRequest): Promise<AccountCredentials> => {
-    const session = request.auth!.session;
-    const stored = await stores.credentials.get(session.email);
-    if (stored === null) {
-      await stores.sessions.delete(session.id);
-      throw new AppError(401, 'SESSION_EXPIRED', 'Oturumunuzun süresi doldu. Lütfen yeniden giriş yapın.');
+  // ---- oturum / hesap yaşam döngüsü ----
+  const closeStreams = (sessionId: string): void => {
+    for (const st of [...(streams.get(sessionId) ?? [])]) st.close();
+  };
+  const detachAccount = (sessionId: string, accountId: string): void => {
+    for (const st of streams.get(sessionId) ?? []) {
+      st.subs.get(accountId)?.();
+      st.subs.delete(accountId);
     }
-    return { email: session.email, password: stored.password, ...(stored.server ? { server: stored.server } : {}) };
+  };
+  /** Oturumu, tüm hesap sırlarını ve açık akışlarını siler. */
+  const endSession = async (rec: SessionRecord): Promise<void> => {
+    await stores.sessions.delete(rec.id);
+    await Promise.all(rec.accounts.map((a) => stores.credentials.delete(rec.id, a.email)));
+    stores.uploads.dropSession(rec.id);
+    closeStreams(rec.id);
+  };
+  /** Bir hesabı yalnız o oturumdan çıkarır; oturumda başka hesap yoksa oturum da biter. */
+  const removeAccountFrom = async (
+    sessionId: string,
+    accountId: string,
+  ): Promise<{ removed: boolean; ended: boolean }> => {
+    const state: { email?: string; ended: boolean } = { ended: false };
+    await stores.sessions.mutate(sessionId, (r) => {
+      state.email = undefined;
+      state.ended = false;
+      const found = r.accounts.find((a) => a.id === accountId);
+      if (!found) return undefined;
+      state.email = found.email;
+      r.accounts = r.accounts.filter((a) => a.id !== accountId);
+      if (r.accounts.length === 0) {
+        state.ended = true;
+        return null;
+      }
+      return r;
+    });
+    if (state.email === undefined) return { removed: false, ended: false };
+    await stores.credentials.delete(sessionId, state.email);
+    const { ended } = state;
+    if (ended) {
+      stores.uploads.dropSession(sessionId);
+      closeStreams(sessionId);
+    } else {
+      detachAccount(sessionId, accountId);
+    }
+    return { removed: true, ended };
   };
 
-  const resolveAttachments = async (email: string, ids: string[]) => {
+  const accountFor = async (request: FastifyRequest): Promise<AccountCredentials> => {
+    const session = request.auth!.session;
+    const account = acct(request);
+    const stored = await stores.credentials.get(session.id, account.email);
+    if (stored === null) {
+      // Yalnız bu hesabın sırrı bitti: diğer hesaplar etkilenmez.
+      const { ended } = await removeAccountFrom(session.id, account.id);
+      if (ended) throw new AppError(401, 'SESSION_EXPIRED', 'Oturumunuzun süresi doldu. Lütfen yeniden giriş yapın.');
+      throw new AppError(403, 'ACCOUNT_EXPIRED', 'Bu hesabın oturumu doldu. Lütfen hesabı yeniden ekleyin.');
+    }
+    return { email: account.email, password: stored.password, ...(stored.server ? { server: stored.server } : {}) };
+  };
+
+  const resolveAttachments = async (sessionId: string, ids: string[]) => {
     if (ids.length > LIMITS.maxAttachments) {
       throw errors.payloadTooLarge(`En fazla ${LIMITS.maxAttachments} ek eklenebilir.`);
     }
@@ -493,7 +586,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     const out = [];
     let total = 0;
     for (const id of unique) {
-      const up = stores.uploads.get(email, id);
+      const up = stores.uploads.get(sessionId, id);
       if (!up) {
         throw errors.badRequest('Eklenen dosyalardan biri bulunamadı ya da süresi doldu. Lütfen dosyayı yeniden ekleyin.');
       }
@@ -506,31 +599,31 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     return out;
   };
 
-  const ensureWatch = async (email: string, account: { email: string; password: string }): Promise<void> => {
-    if (watches.has(email) || watchTasks.has(email)) return;
+  const ensureWatch = async (key: string, account: AccountCredentials): Promise<void> => {
+    if (watches.has(key) || watchTasks.has(key)) return;
     const task = (async () => {
       try {
-        const handle = await provider.watch(account, (event) => hub.broadcast(email, event));
-        if (hub.count(email) === 0) {
+        const handle = await provider.watch(account, (event) => hub.broadcast(key, event));
+        if (hub.count(key) === 0) {
           handle.close();
         } else {
-          watches.set(email, handle);
+          watches.set(key, handle);
         }
       } catch {
-        hub.broadcast(email, { type: 'connection', state: 'offline' });
+        hub.broadcast(key, { type: 'connection', state: 'offline' });
       } finally {
-        watchTasks.delete(email);
+        watchTasks.delete(key);
       }
     })();
-    watchTasks.set(email, task);
+    watchTasks.set(key, task);
     await task;
   };
 
-  const releaseWatch = (email: string): void => {
-    if (hub.count(email) > 0) return;
-    const handle = watches.get(email);
+  const releaseWatch = (key: string): void => {
+    if (hub.count(key) > 0) return;
+    const handle = watches.get(key);
     if (handle) {
-      watches.delete(email);
+      watches.delete(key);
       try {
         handle.close();
       } catch {
@@ -540,6 +633,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   };
 
   app.addHook('onClose', async () => {
+    for (const set of [...streams.values()]) for (const st of [...set]) st.close();
     await outbox.close();
     for (const handle of watches.values()) {
       try {
@@ -572,8 +666,8 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   }));
 
   // ---- kimlik doğrulama ----
-  app.post('/api/auth/login', async (request, reply) => {
-    const body = loginSchema.parse(request.body ?? {});
+  /** Giriş ve hesap ekleme için ortak doğrulama: hız sınırı, sunucu denetimi ve gerçek IMAP girişi. */
+  const authenticate = async (request: FastifyRequest, reply: FastifyReply, body: z.infer<typeof loginSchema>) => {
     const email = normalizeEmail(body.email);
     const ip = request.ip || 'bilinmeyen';
     // Hesap kilidi IP'ye bağlıdır: başkası kendi adresinden yanlış şifre deneyerek bir hesabı kilitleyemez.
@@ -628,27 +722,38 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
       throw err;
     }
     stores.rateLimit.reset(acctKey);
+    const account: SessionAccount = {
+      id: accountIdFor(email),
+      email,
+      mustChangePassword: result.mustChangePassword,
+      ...(server ? { server: { imap: server.imap.host, smtp: server.smtp.host } } : {}),
+    };
+    const credential: StoredCredential = { password: body.password, ...(server ? { server } : {}) };
+    return { account, credential };
+  };
 
-    if (request.auth) await stores.sessions.delete(request.auth.session.id);
+  const setSessionCookie = (reply: FastifyReply, token: string): void => {
+    reply.setCookie(SESSION_COOKIE, token, { ...COOKIE_OPTS, maxAge: Math.floor(config.sessionTtlMs / 1000) });
+  };
+
+  app.post('/api/auth/login', async (request, reply) => {
+    const { account, credential } = await authenticate(request, reply, loginSchema.parse(request.body ?? {}));
+
+    if (request.auth) await endSession(request.auth.session);
 
     const token = randomToken(32);
     const now = Date.now();
     const record: SessionRecord = {
       id: sha256Hex(token),
-      email,
+      accounts: [account],
       csrfToken: randomToken(24),
       createdAt: now,
       lastSeen: now,
       userAgent: String(request.headers['user-agent'] ?? '').slice(0, 300),
-      mustChangePassword: result.mustChangePassword,
-      ...(server ? { server: { imap: server.imap.host, smtp: server.smtp.host } } : {}),
     };
     await stores.sessions.create(record, config.sessionTtlMs);
-    await stores.credentials.set(email, { password: body.password, ...(server ? { server } : {}) }, config.sessionTtlMs);
-    reply.setCookie(SESSION_COOKIE, token, {
-      ...COOKIE_OPTS,
-      maxAge: Math.floor(config.sessionTtlMs / 1000),
-    });
+    await stores.credentials.set(record.id, account.email, credential, config.sessionTtlMs);
+    setSessionCookie(reply, token);
     return sessionInfo(record);
   });
 
@@ -656,18 +761,62 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     return sessionInfo(request.auth!.session);
   });
 
-  app.post('/api/auth/logout', { preHandler: [requireAuth] }, async (request, reply) => {
+  // Oturuma hesap ekler. Yetki arttığı için oturum anahtarı döndürülür (yeni çerez + yeni CSRF belirteci).
+  app.post('/api/accounts', { preHandler: [requireAuth] }, async (request, reply) => {
     const session = request.auth!.session;
-    await stores.sessions.delete(session.id);
-    const remaining = await stores.sessions.listByEmail(session.email);
-    if (remaining.length === 0) await stores.credentials.delete(session.email);
+    const body = loginSchema.parse(request.body ?? {});
+    const wantedId = accountIdFor(normalizeEmail(body.email));
+    if (session.accounts.length >= MAX_ACCOUNTS && !session.accounts.some((a) => a.id === wantedId)) {
+      throw errors.badRequest(`En fazla ${MAX_ACCOUNTS} hesap eklenebilir.`);
+    }
+    const { account, credential } = await authenticate(request, reply, body);
+
+    const current = await stores.sessions.mutate(session.id, (r) => {
+      const others = r.accounts.filter((a) => a.id !== account.id);
+      if (others.length >= MAX_ACCOUNTS) throw errors.badRequest(`En fazla ${MAX_ACCOUNTS} hesap eklenebilir.`);
+      r.accounts = [...others, account];
+      return r;
+    });
+    if (!current) throw errors.unauthorized();
+
+    const token = randomToken(32);
+    const next: SessionRecord = { ...current, id: sha256Hex(token), csrfToken: randomToken(24), lastSeen: Date.now() };
+    // Sırlar yeni oturum kimliğine taşınır; sırrı bitmiş hesap listeden düşer.
+    const kept: SessionAccount[] = [];
+    for (const a of current.accounts) {
+      const secret = a.id === account.id ? credential : await stores.credentials.get(current.id, a.email);
+      if (!secret) continue;
+      await stores.credentials.set(next.id, a.email, secret, config.sessionTtlMs);
+      kept.push(a);
+    }
+    next.accounts = kept;
+    await stores.sessions.create(next, config.sessionTtlMs);
+    stores.uploads.move(current.id, next.id);
+    await endSession(current);
+    setSessionCookie(reply, token);
+    return sessionInfo(next);
+  });
+
+  app.delete('/api/accounts/:id', { preHandler: [requireAuth] }, async (request, reply) => {
+    const session = request.auth!.session;
+    const { id } = request.params as { id: string };
+    const { removed, ended } = await removeAccountFrom(session.id, id);
+    if (!removed) throw new AppError(403, 'ACCOUNT_NOT_IN_SESSION', 'Bu hesap oturumunuzda bulunmuyor.');
+    if (ended) reply.clearCookie(SESSION_COOKIE, COOKIE_OPTS);
+    return { ok: true, ended };
+  });
+
+  // Tüm hesaplardan çıkış: oturum ve içindeki bütün hesap sırları silinir.
+  app.post('/api/auth/logout', { preHandler: [requireAuth] }, async (request, reply) => {
+    await endSession(request.auth!.session);
     reply.clearCookie(SESSION_COOKIE, COOKIE_OPTS);
     return { ok: true };
   });
 
-  app.post('/api/auth/change-password', { preHandler: [requireAuth] }, async (request) => {
+  app.post('/api/auth/change-password', { preHandler: accountPre }, async (request) => {
     const body = changePasswordSchema.parse(request.body ?? {});
     const session = request.auth!.session;
+    const account = acct(request);
     const problem = validateNewPassword(body.currentPassword, body.newPassword, body.confirmPassword);
     if (problem) throw errors.badRequest(problem);
     if (!provider.changePassword) {
@@ -675,23 +824,31 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
         'Bu posta sağlayıcısında şifre değiştirme desteklenmiyor. Lütfen posta sağlayıcınızın kendi arayüzünü kullanın.',
       );
     }
-    await provider.changePassword(session.email, body.currentPassword, body.newPassword);
-    const previous = await stores.credentials.get(session.email);
+    await provider.changePassword(account.email, body.currentPassword, body.newPassword);
+    const previous = await stores.credentials.get(session.id, account.email);
     await stores.credentials.set(
-      session.email,
+      session.id,
+      account.email,
       { password: body.newPassword, ...(previous?.server ? { server: previous.server } : {}) },
       config.sessionTtlMs,
     );
-    await stores.sessions.update(session.id, { mustChangePassword: false });
-    await stores.sessions.deleteOthers(session.email, session.id);
-    session.mustChangePassword = false;
-    return sessionInfo(session);
+    const updated = await stores.sessions.mutate(session.id, (r) => {
+      const a = r.accounts.find((x) => x.id === account.id);
+      if (a) a.mustChangePassword = false;
+      return r;
+    });
+    // Eski şifreyi taşıyan diğer oturumlardan yalnız bu hesap çıkarılır.
+    for (const other of await stores.sessions.listByAccount(account.id)) {
+      if (other.id !== session.id) await removeAccountFrom(other.id, account.id);
+    }
+    return sessionInfo(updated ?? session);
   });
 
   // ---- oturum yönetimi ----
+  // Liste, seçili hesabı içeren oturumlardır; bir cihazı sonlandırmak yalnız bu hesabı o oturumdan çıkarır.
   app.get('/api/sessions', { preHandler: activePre }, async (request) => {
     const session = request.auth!.session;
-    const list = await stores.sessions.listByEmail(session.email);
+    const list = await stores.sessions.listByAccount(acct(request).id);
     const items: SessionListItem[] = list
       .sort((a, b) => b.lastSeen - a.lastSeen)
       .map((s) => ({
@@ -704,28 +861,30 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     return { items };
   });
 
-  app.delete('/api/sessions/:id', { preHandler: activePre }, async (request) => {
+  app.delete('/api/sessions/:id', { preHandler: activePre }, async (request, reply) => {
     const session = request.auth!.session;
     const { id } = request.params as { id: string };
-    const deleted = await stores.sessions.deleteByIdForEmail(session.email, id);
-    if (!deleted) throw errors.notFound('Oturum bulunamadı.');
-    const remaining = await stores.sessions.listByEmail(session.email);
-    if (remaining.length === 0) await stores.credentials.delete(session.email);
-    return { ok: true, current: id === session.id };
+    const { removed, ended } = await removeAccountFrom(id, acct(request).id);
+    if (!removed) throw errors.notFound('Oturum bulunamadı.');
+    if (id === session.id && ended) reply.clearCookie(SESSION_COOKIE, COOKIE_OPTS);
+    return { ok: true, current: id === session.id, ended };
   });
 
   // ---- ayarlar ----
+  // Renk seçilmediyse oturumdaki sıraya göre verilir: yan yana hesaplar aynı renge düşmez.
+  const defaultColor = (request: FastifyRequest): number =>
+    request.auth!.session.accounts.findIndex((a) => a.id === acct(request).id) % ACCOUNT_COLORS;
   app.get('/api/settings', { preHandler: activePre }, async (request) => {
-    const email = request.auth!.session.email;
-    const stored = await stores.settings.get(email);
-    return normalizeSettings(stored);
+    const account = acct(request);
+    const stored = await stores.settings.get(account.email);
+    return normalizeSettings(stored, defaultColor(request));
   });
 
   app.put('/api/settings', { preHandler: activePre }, async (request) => {
-    const email = request.auth!.session.email;
-    const settings: UserSettings = normalizeSettings(request.body);
+    const account = acct(request);
+    const settings: UserSettings = normalizeSettings(request.body, defaultColor(request));
     if (hasHeaderBreak(settings.signatureHtml)) throw errors.badRequest('İmza geçersiz karakter içeriyor.');
-    await stores.settings.set(email, settings);
+    await stores.settings.set(account.email, settings);
     return settings;
   });
 
@@ -742,11 +901,11 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   const armoredKey = z.string().min(40).max(MAX_ARMORED_KEY);
 
   app.get('/api/pgp/key', { preHandler: activePre }, async (request) => {
-    return { key: await stores.keys.getOwn(request.auth!.session.email) };
+    return { key: await stores.keys.getOwn(acct(request).email) };
   });
 
   app.put('/api/pgp/key', { preHandler: activePre }, async (request) => {
-    const email = request.auth!.session.email;
+    const email = acct(request).email;
     const body = z.object({ publicKey: armoredKey, privateKey: armoredKey }).parse(request.body ?? {});
     const pair = await asBadRequest(() => validateOwnKeyPair(body.publicKey, body.privateKey, email));
     const key = { ...pair, createdAt: Date.now() };
@@ -755,16 +914,16 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   });
 
   app.delete('/api/pgp/key', { preHandler: activePre }, async (request) => {
-    await stores.keys.deleteOwn(request.auth!.session.email);
+    await stores.keys.deleteOwn(acct(request).email);
     return { ok: true };
   });
 
   app.get('/api/pgp/contacts', { preHandler: activePre }, async (request) => {
-    return { items: await stores.keys.listContacts(request.auth!.session.email) };
+    return { items: await stores.keys.listContacts(acct(request).email) };
   });
 
   app.post('/api/pgp/contacts', { preHandler: activePre }, async (request) => {
-    const email = request.auth!.session.email;
+    const email = acct(request).email;
     const body = z.object({ publicKey: armoredKey }).parse(request.body ?? {});
     const parsed = await asBadRequest(() => parsePublicKey(body.publicKey));
     if (parsed.emails.length === 0) throw errors.badRequest('Anahtarda e-posta adresi bulunamadı.');
@@ -776,13 +935,13 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
 
   app.delete('/api/pgp/contacts/:fingerprint', { preHandler: activePre }, async (request) => {
     const { fingerprint } = request.params as { fingerprint: string };
-    const removed = await stores.keys.deleteContact(request.auth!.session.email, fingerprint.toUpperCase());
+    const removed = await stores.keys.deleteContact(acct(request).email, fingerprint.toUpperCase());
     if (!removed) throw errors.notFound('Anahtar bulunamadı.');
     return { ok: true };
   });
 
   app.post('/api/pgp/lookup', { preHandler: activePre }, async (request) => {
-    const email = request.auth!.session.email;
+    const email = acct(request).email;
     const body = z.object({ emails: z.array(z.string().min(3).max(254)).min(1).max(60) }).parse(request.body ?? {});
     const wanted = [...new Set(body.emails.map((e) => e.trim().toLowerCase()))].filter(isValidEmail);
     const [own, contacts] = await Promise.all([stores.keys.getOwn(email), stores.keys.listContacts(email)]);
@@ -958,6 +1117,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   });
 
   // ---- uzak görseller (SSRF korumalı sunucu vekili) ----
+  const mediaOwner = (request: FastifyRequest): string => `${request.auth!.session.id}:${acct(request).id}`;
   app.post('/api/messages/:id/remote-images', { preHandler: activePre }, async (request) => {
     const account = await accountFor(request);
     const { id } = request.params as { id: string };
@@ -971,7 +1131,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
         const token = randomToken(24);
         stores.media.put(
           token,
-          { email: account.email, messageId: detail.id, mimeType: image.mimeType, content: image.content, expiresAt: 0 },
+          { owner: mediaOwner(request), messageId: detail.id, mimeType: image.mimeType, content: image.content, expiresAt: 0 },
           MEDIA_TTL_MS,
         );
         items.push({ url, token });
@@ -983,9 +1143,8 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   });
 
   app.get('/api/media/:token', { preHandler: activePre }, async (request, reply) => {
-    const email = request.auth!.session.email;
     const { token } = request.params as { token: string };
-    const entry = stores.media.get(token, email);
+    const entry = stores.media.get(token, mediaOwner(request));
     if (!entry) throw errors.notFound('Görsel bulunamadı ya da süresi doldu.');
     reply.header('Content-Type', entry.mimeType);
     reply.header('Content-Disposition', 'inline');
@@ -1006,7 +1165,6 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
 
   // ---- karalama / gönderim ----
   app.post('/api/uploads', { preHandler: activePre }, async (request) => {
-    const email = request.auth!.session.email;
     const file = await request.file();
     if (!file) throw errors.badRequest('Yüklenecek dosya bulunamadı.');
     const content = await file.toBuffer();
@@ -1018,7 +1176,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     const mimeType = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(rawMime) && rawMime.length <= 100 ? rawMime : 'application/octet-stream';
     const id = randomToken(12);
     const expiresAt = Date.now() + UPLOAD_TTL_MS;
-    stores.uploads.put(email, { id, filename, mimeType, size: content.byteLength, content, expiresAt });
+    stores.uploads.put(request.auth!.session.id, { id, filename, mimeType, size: content.byteLength, content, expiresAt });
     const meta: AttachmentMeta = { id, filename, size: content.byteLength, mimeType, inline: false };
     return meta;
   });
@@ -1027,7 +1185,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     const account = await accountFor(request);
     const parsed = draftSchema.parse(request.body ?? {});
     const draft = normalizeDraftInput(parsed);
-    const attachments = await resolveAttachments(account.email, draft.attachmentIds);
+    const attachments = await resolveAttachments(request.auth!.session.id, draft.attachmentIds);
     if (draft.subject.length > LIMITS.maxSubjectLength) throw errors.badRequest('Konu çok uzun.');
     const errorsFound: string[] = [];
     for (const a of [...draft.to, ...draft.cc, ...draft.bcc]) {
@@ -1079,13 +1237,14 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
       account.email,
     );
     if (problems.length > 0) throw errors.badRequest(problems[0]!);
-    const attachments = await resolveAttachments(account.email, draft.attachmentIds);
+    const attachments = await resolveAttachments(request.auth!.session.id, draft.attachmentIds);
     const message: SendInput = {
       ...draft,
       fromName: await displayNameFor(account.email),
       mode: parsed.mode as ComposeMode,
     };
-    const result = outbox.enqueue(account, message, attachments, config.sendUndoMs);
+    const owner: OutboxOwner = { sessionId: request.auth!.session.id, accountId: acct(request).id };
+    const result = outbox.enqueue(account, message, attachments, config.sendUndoMs, owner);
     return { id: result.id, sendAt: result.sendAt, undoMs: config.sendUndoMs };
   };
 
@@ -1096,9 +1255,8 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   );
 
   app.post('/api/sends/:id/cancel', { preHandler: activePre }, async (request) => {
-    const email = request.auth!.session.email;
     const { id } = request.params as { id: string };
-    const result = outbox.cancel(email, id);
+    const result = outbox.cancel({ sessionId: request.auth!.session.id, accountId: acct(request).id }, id);
     if (result === 'not-found') throw new AppError(404, 'NOT_FOUND', 'Gönderim kaydı bulunamadı.');
     if (result === 'too-late') {
       throw new AppError(409, 'SEND_ALREADY_DONE', 'Posta çoktan gönderildi, geri alınamıyor.');
@@ -1116,10 +1274,16 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   });
 
   // ---- canlı olaylar (SSE) ----
-  app.get('/api/events', { preHandler: activePre, exposeHeadRoute: false }, async (request, reply) => {
+  // Sekme başına tek akış; oturumdaki tüm hesapların olayları `hesap` kimliğiyle etiketli gelir.
+  app.get('/api/events', { preHandler: [requireAuth], exposeHeadRoute: false }, async (request, reply) => {
     const session = request.auth!.session;
-    const email = session.email;
-    const account = await accountFor(request);
+    const targets: { account: SessionAccount; creds: AccountCredentials }[] = [];
+    for (const a of session.accounts) {
+      if (a.mustChangePassword) continue;
+      const stored = await stores.credentials.get(session.id, a.email);
+      if (!stored) continue;
+      targets.push({ account: a, creds: { email: a.email, password: stored.password, ...(stored.server ? { server: stored.server } : {}) } });
+    }
 
     reply.hijack();
     const res = reply.raw;
@@ -1137,37 +1301,55 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
     let closed = false;
-    let unsubscribe: (() => void) | null = null;
     const heartbeat = setInterval(() => {
       if (!res.writableEnded) res.write(': nabiz\n\n');
     }, 25_000);
     heartbeat.unref?.();
 
-    const cleanup = (): void => {
-      if (closed) return;
-      closed = true;
-      clearInterval(heartbeat);
-      unsubscribe?.();
-      releaseWatch(email);
-      try {
-        res.end();
-      } catch {
-        // yoksay
-      }
+    const stream: SseStream = {
+      sessionId: session.id,
+      subs: new Map(),
+      send: (accountId, event, data) => {
+        // Oturumdan çıkarılmış hesabın olayı bu akışa gitmez.
+        if (stream.subs.has(accountId)) writeEvent(event, { hesap: accountId, ...data });
+      },
+      close: () => {
+        if (closed) return;
+        closed = true;
+        clearInterval(heartbeat);
+        for (const off of stream.subs.values()) off();
+        stream.subs.clear();
+        const set = streams.get(session.id);
+        set?.delete(stream);
+        if (set?.size === 0) streams.delete(session.id);
+        try {
+          res.end();
+        } catch {
+          // yoksay
+        }
+      },
     };
-    request.raw.on('close', cleanup);
-    res.on('close', cleanup);
-    res.on('error', cleanup);
+    let set = streams.get(session.id);
+    if (!set) streams.set(session.id, (set = new Set()));
+    set.add(stream);
+    request.raw.on('close', stream.close);
+    res.on('close', stream.close);
+    res.on('error', stream.close);
 
-    unsubscribe = hub.subscribe(email, (event) => {
-      if (event.type === 'connection') writeEvent('connection', { state: event.state });
-      else if (event.type === 'new-mail') writeEvent('new-mail', { folderId: event.folderId ?? 'inbox' });
-      else if (event.type === 'sent') writeEvent('sent', { sendId: event.sendId, ok: event.ok, error: event.error });
-      else if (event.type === 'flags') writeEvent('flags', {});
-    });
-
-    if (provider.kind === 'test') writeEvent('connection', { state: 'connected' });
-    await ensureWatch(email, account);
+    for (const { account, creds } of targets) {
+      const key = connectionKey(creds);
+      const off = hub.subscribe(key, (event) => {
+        if (event.type === 'connection') stream.send(account.id, 'connection', { state: event.state });
+        else if (event.type === 'new-mail') stream.send(account.id, 'new-mail', { folderId: event.folderId ?? 'inbox' });
+        else if (event.type === 'flags') stream.send(account.id, 'flags', {});
+      });
+      stream.subs.set(account.id, () => {
+        off();
+        releaseWatch(key);
+      });
+      if (provider.kind === 'test') stream.send(account.id, 'connection', { state: 'connected' });
+    }
+    await Promise.all(targets.map(({ creds }) => ensureWatch(connectionKey(creds), creds)));
     return reply;
   });
 

@@ -22,6 +22,7 @@ import {
   type Folder,
   type MessageSummary,
 } from '@heximes/shared';
+import { useApi } from '../lib/accounts';
 import { applyBulk, toggleConversationStar, type BulkAction, type ToastPush } from '../lib/bulk';
 import { senderName, formatListDate } from '../lib/format';
 import { useGo } from '../lib/nav';
@@ -49,7 +50,7 @@ function recipientLine(m: MessageSummary): string {
   return list.length > 0 ? `Kime: ${list.join(', ')}` : 'Kime: (Alıcı yok)';
 }
 
-function rowFromLabel(conv: ConversationSummary, selfEmail: string): string {
+export function rowFromLabel(conv: ConversationSummary, selfEmail: string): string {
   const latest = conv.latest;
   if (latest.isDraft) return recipientLine(latest);
   if (selfEmail && latest.from.email === selfEmail) return recipientLine(latest);
@@ -470,6 +471,7 @@ export function ConversationList({
 }: ConversationListProps) {
   const { prefs } = usePrefs();
   const qc = useQueryClient();
+  const api = useApi();
   const toast = useToast();
   const go = useGo();
   const { data: folders } = useFolders();
@@ -513,21 +515,21 @@ export function ConversationList({
   };
 
   const toggleStar = (conv: ConversationSummary) => {
-    void toggleConversationStar(qc, toast.push as ToastPush, conv, !conv.starred);
+    void toggleConversationStar(qc, api, toast.push as ToastPush, conv, !conv.starred);
   };
 
   const runBulk = async (action: BulkAction, targetFolderId?: string) => {
     const convs = items.filter((c) => selected.has(c.id));
     if (convs.length === 0) return;
     setSelected(new Set());
-    await applyBulk(qc, toast.push as ToastPush, action, convs, folderId, targetFolderId);
+    await applyBulk(qc, api, toast.push as ToastPush, action, convs, folderId, targetFolderId);
     if (action === 'archive' || action === 'trash' || action === 'move') {
       onCloseActive(new Set(convs.map((c) => c.id)));
     }
   };
 
   const quickAction = (conv: ConversationSummary, action: 'archive' | 'trash' | 'read' | 'unread') => {
-    void applyBulk(qc, toast.push as ToastPush, action, [conv], folderId).then(() => {
+    void applyBulk(qc, api, toast.push as ToastPush, action, [conv], folderId).then(() => {
       if (action === 'archive' || action === 'trash') onCloseActive(new Set([conv.id]));
     });
   };

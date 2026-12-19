@@ -265,3 +265,13 @@ export function Avatar({ name, lg = false }: { name: string; lg?: boolean }) {
     </span>
   );
 }
+
+/** Hesabın renkli noktası: baş harf, hesap renginin üstünde. Renk 0..7 arası belirteçlerden gelir. */
+export function AccountDot({ color, name, size = 'md' }: { color: number; name: string; size?: 'sm' | 'md' }) {
+  const initial = Array.from(name.trim())[0]?.toLocaleUpperCase('tr-TR') ?? '?';
+  return (
+    <span className={`acct-dot${size === 'sm' ? ' sm' : ''}`} data-c={color} aria-hidden="true">
+      {initial}
+    </span>
+  );
+}

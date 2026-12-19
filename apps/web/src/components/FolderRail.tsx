@@ -6,6 +6,7 @@ import {
   FileText,
   Folder,
   Inbox,
+  Layers,
   Package,
   PanelLeftClose,
   PanelLeftOpen,
@@ -18,9 +19,10 @@ import {
   PenLine,
 } from 'lucide-react';
 import { STARRED_FOLDER_ID, type Folder as FolderType } from '@heximes/shared';
+import { useAccountSummaries, useAccounts } from '../lib/accounts';
 import { useGo, useMailSearch, usePathname } from '../lib/nav';
 import { usePrefs } from '../lib/prefs';
-import { hasSearchFilters, useFolders } from '../lib/queries';
+import { UNIFIED_FOLDER, hasSearchFilters, useFolders } from '../lib/queries';
 import { ErrorBanner, SkeletonRows } from './ui';
 
 function folderIcon(f: FolderType): ReactNode {
@@ -59,6 +61,9 @@ export function FolderRail({
   const pathname = usePathname();
   const mail = useMailSearch();
   const go = useGo();
+  const { accounts } = useAccounts();
+  const summaries = useAccountSummaries(accounts);
+  const totalUnread = accounts.reduce((n, a) => n + (summaries.get(a.id)?.unread ?? 0), 0);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [tip, setTip] = useState<{ text: string; top: number; left: number } | null>(null);
 
@@ -111,6 +116,31 @@ export function FolderRail({
           </button>
         </div>
         <div className="rail-scroll">
+          {accounts.length > 1 ? (
+            <div className="rail-group">
+              <button
+                type="button"
+                className={`rail-item${activeFolder === UNIFIED_FOLDER ? ' active' : ''}`}
+                aria-current={activeFolder === UNIFIED_FOLDER ? 'page' : undefined}
+                title={iconsOnly ? 'Tüm gelen kutuları' : undefined}
+                onClick={() => goFolder(UNIFIED_FOLDER)}
+                onMouseEnter={(e) => showTip(e.currentTarget, 'Tüm gelen kutuları')}
+                onMouseLeave={() => setTip(null)}
+                onFocus={(e) => showTip(e.currentTarget, 'Tüm gelen kutuları')}
+                onBlur={() => setTip(null)}
+              >
+                <span className="rail-icon">
+                  <Layers size={16} aria-hidden="true" />
+                </span>
+                <span className="rail-label">Tüm gelen kutuları</span>
+                {totalUnread > 0 ? (
+                  <span className="rail-badge" aria-label={`${totalUnread} okunmamış`}>
+                    {totalUnread > 99 ? '99+' : totalUnread}
+                  </span>
+                ) : null}
+              </button>
+            </div>
+          ) : null}
           {isPending ? (
             <SkeletonRows count={6} />
           ) : isError ? (

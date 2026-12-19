@@ -1,28 +1,44 @@
-import { useMemo } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { MailOpen } from 'lucide-react';
 import type { ComposeMode, ConversationSummary, MessageDetail } from '@heximes/shared';
+import { useAccounts } from '../lib/accounts';
 import { errorMessage } from '../lib/api';
 import { useGo, useMailSearch } from '../lib/nav';
 import { usePrefs } from '../lib/prefs';
 import {
   folderById,
+  UNIFIED_FOLDER,
+  hasSearchFilters,
   searchFiltersFromParams,
-  sessionQuery,
   useConversations,
   useFolders,
   useSearchConversations,
 } from '../lib/queries';
 import { ConversationList } from './ConversationList';
 import { ReadingPane } from './ReadingPane';
+import { UnifiedInbox } from './UnifiedInbox';
 
 export function MailPage() {
+  const search = useMailSearch();
+  const go = useGo();
+  const { accounts } = useAccounts();
+  const unifiedAsked = search.folder === UNIFIED_FOLDER;
+  const unified = unifiedAsked && accounts.length > 1 && !hasSearchFilters(search);
+  // Tek hesap kaldıysa birleşik görünüm anlamsızdır; arama ise etkin hesapta yapılır.
+  useEffect(() => {
+    if (unifiedAsked && !unified) go.toMailReplace({ ...search, folder: 'inbox' });
+  }, [unifiedAsked, unified, go, search]);
+  if (unifiedAsked) return unified ? <UnifiedInbox /> : null;
+  return <AccountMailPage />;
+}
+
+function AccountMailPage() {
   const search = useMailSearch();
   const { bp } = usePrefs();
   const go = useGo();
   const qc = useQueryClient();
-  const { data: session } = useQuery(sessionQuery);
-  const selfEmail = session?.user.email ?? '';
+  const selfEmail = useAccounts().active.email;
   const { data: folders } = useFolders();
 
   const searchQuery = searchFiltersFromParams(search);

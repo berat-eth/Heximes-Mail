@@ -39,7 +39,8 @@ import {
   sanitizeEmailHtml,
   type EmailPaper,
 } from '@heximes/shared/sanitize';
-import { api, errorMessage } from '../lib/api';
+import { useApi } from '../lib/accounts';
+import { errorMessage } from '../lib/api';
 import {
   applyBulk,
   markDetailRead,
@@ -281,6 +282,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 
 /** E-posta gövdesini temizler; uzak görselleri ve cid eklerini yalnızca kullanıcı isterse sunucu üzerinden yükler. */
 function useEmailFrame(message: MessageDetail): FrameState {
+  const api = useApi();
   const sanitized = useMemo(() => sanitizeEmailHtml(message.html ?? ''), [message.html]);
   const scan = useMemo(() => scanImages(sanitized), [sanitized]);
   const inlineCids = useMemo(
@@ -441,6 +443,7 @@ function AttachmentPreview({
   attachment: AttachmentMeta;
   onClose: () => void;
 }) {
+  const api = useApi();
   const [url, setUrl] = useState<string | null>(null);
   const [mime, setMime] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -498,7 +501,7 @@ function AttachmentPreview({
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [messageId, attachment.id]);
+  }, [messageId, attachment.id, api]);
 
   return (
     <Dialog title={`Önizleme: ${attachment.filename}`} onClose={onClose} wide>
@@ -550,6 +553,7 @@ function AttachmentPreview({
 }
 
 function AttachmentList({ message }: { message: MessageDetail }) {
+  const api = useApi();
   const [preview, setPreview] = useState<AttachmentMeta | null>(null);
   const visible = message.attachments.filter((a) => !(a.inline && a.contentId));
   if (visible.length === 0) return null;
@@ -616,6 +620,7 @@ const SIGNATURE_TEXT = {
 
 /** Uçtan uca şifreli posta: anahtarın kilidi açıksa tarayıcıda çözülüp gösterilir. */
 function EncryptedBody({ message: m, paper }: { message: MessageDetail; paper: EmailPaper }) {
+  const api = useApi();
   const part = useMemo(() => findEncryptedPart(m), [m]);
   const own = usePgpKey().data?.key ?? null;
   const unlocked = useKeyUnlocked(own?.fingerprint);
@@ -1005,6 +1010,7 @@ export function ReadingPane({
   selfEmail,
   onReply,
 }: ReadingPaneProps) {
+  const api = useApi();
   const qc = useQueryClient();
   const toast = useToast();
   const { prefs, update } = usePrefs();
@@ -1013,8 +1019,8 @@ export function ReadingPane({
   const { data: folders } = useFolders();
 
   useEffect(() => {
-    if (detail) void markDetailRead(qc, detail);
-  }, [detail, qc]);
+    if (detail) void markDetailRead(qc, api, detail);
+  }, [detail, qc, api]);
 
   const messages = detail?.messages ?? [];
   const expandedId =
@@ -1087,7 +1093,7 @@ export function ReadingPane({
   }
 
   const runAction = async (action: 'archive' | 'trash' | 'move', target?: string) => {
-    await applyBulk(qc, toast.push as ToastPush, action, [detail], folderId, target);
+    await applyBulk(qc, api, toast.push as ToastPush, action, [detail], folderId, target);
     onClose();
   };
 
@@ -1219,7 +1225,7 @@ export function ReadingPane({
                 onExpand={() => onSelectMessage(m.id)}
                 onReply={onReply}
                 onStar={() => {
-                  void starMessage(qc, toast.push as ToastPush, detail.id, m.id, !m.starred);
+                  void starMessage(qc, api, toast.push as ToastPush, detail.id, m.id, !m.starred);
                 }}
               />
             ))}

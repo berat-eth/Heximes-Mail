@@ -4,7 +4,7 @@ import {
   type ConversationDetail,
   type ConversationSummary,
 } from '@heximes/shared';
-import { api, errorMessage } from './api';
+import { errorMessage, type Api } from './api';
 import {
   invalidateMail,
   updateConvCaches,
@@ -36,6 +36,7 @@ const LABELS: Record<BulkAction, string> = {
 
 export async function fetchConversationDetail(
   qc: QueryClient,
+  api: Api,
   id: string,
 ): Promise<ConversationDetail | null> {
   try {
@@ -105,10 +106,12 @@ function optimisticDetail(
 
 /**
  * Toplu işlemi hemen iyimser olarak uygular, gerçek API çağrısını 5 saniye erteler.
+ * `qc` ve `api` işlem başladığı andaki hesaba aittir; geri alma süresi boyunca başka hesaba kaymaz.
  * "Geri al" tıklanırsa çağrı iptal edilir ve önbellek anlık görüntüden geri yüklenir.
  */
 export async function applyBulk(
   qc: QueryClient,
+  api: Api,
   push: ToastPush,
   action: BulkAction,
   convs: ConversationSummary[],
@@ -126,7 +129,7 @@ export async function applyBulk(
         messageIds.push(conv.latest.id);
         continue;
       }
-      const detail = await fetchConversationDetail(qc, conv.id);
+      const detail = await fetchConversationDetail(qc, api, conv.id);
       if (!detail) {
         messageIds.push(conv.latest.id);
         continue;
@@ -139,7 +142,7 @@ export async function applyBulk(
     for (const conv of convs) messageIds.push(conv.latest.id);
   } else {
     for (const conv of convs) {
-      const detail = await fetchConversationDetail(qc, conv.id);
+      const detail = await fetchConversationDetail(qc, api, conv.id);
       if (detail) messageIds.push(...detail.messages.map((m) => m.id));
       else messageIds.push(conv.latest.id);
     }
@@ -231,13 +234,14 @@ export function patchConvStar(qc: QueryClient, convId: string, starred: boolean)
 /** Liste satırındaki yıldız: yıldız kaldırılırken konuşmadaki tüm iletiler güncellenir. */
 export async function toggleConversationStar(
   qc: QueryClient,
+  api: Api,
   push: ToastPush,
   conv: ConversationSummary,
   starred: boolean,
 ): Promise<void> {
   let ids = [conv.latest.id];
   if (!starred) {
-    const detail = await fetchConversationDetail(qc, conv.id);
+    const detail = await fetchConversationDetail(qc, api, conv.id);
     if (detail) ids = detail.messages.map((m) => m.id);
   }
   patchConvStar(qc, conv.id, starred);
@@ -252,6 +256,7 @@ export async function toggleConversationStar(
 
 export async function starMessage(
   qc: QueryClient,
+  api: Api,
   push: ToastPush,
   convId: string,
   messageId: string,
@@ -283,7 +288,7 @@ export async function starMessage(
 }
 
 /** Okuma panosu bir konuşmayı açtığında okunmamış iletileri okundu işaretler. */
-export async function markDetailRead(qc: QueryClient, detail: ConversationDetail): Promise<void> {
+export async function markDetailRead(qc: QueryClient, api: Api, detail: ConversationDetail): Promise<void> {
   const unreadIds = detail.messages.filter((m) => m.unread).map((m) => m.id);
   if (unreadIds.length === 0) return;
   const idSet = new Set([detail.id]);
