@@ -34,7 +34,7 @@ const EnvSchema = z.object({
   REDIS_URL: z.string().default(''),
   CRED_KEY: z.string().default(''),
   TRUST_PROXY: boolStr.default(false),
-  ALLOW_CUSTOM_SERVERS: boolStr.default(true),
+  ALLOW_CUSTOM_SERVERS: boolStr.default(false),
 });
 
 export interface AppConfig {
@@ -50,7 +50,7 @@ export interface AppConfig {
   smtp: { host: string; port: number; secure: boolean };
   redisUrl: string;
   credKey: string;
-  trustProxy: boolean;
+  trustProxy: string | false;
   /** Kullanıcılar giriş ekranında kendi IMAP/SMTP sunucularını girebilir mi? */
   allowCustomServers: boolean;
 }
@@ -92,13 +92,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     smtp: { host: e.SMTP_HOST.trim(), port: e.SMTP_PORT, secure: e.SMTP_SECURE },
     redisUrl: e.REDIS_URL.trim(),
     credKey: e.CRED_KEY.trim(),
-    trustProxy: e.TRUST_PROXY,
+    // Yalnız aynı makinedeki ters vekilin X-Forwarded-For başlığına güvenilir.
+    trustProxy: e.TRUST_PROXY ? 'loopback' : false,
     allowCustomServers: e.ALLOW_CUSTOM_SERVERS,
   };
 
+  // Oturum, şifre ve ayarlar e-posta adresine bağlıdır. Kullanıcı kendi sunucusunu seçebilirse başkasının
+  // adresiyle sahte sunucuya giriş yapıp, gerçek sahibi girince onun kutusuna erişebilir.
+  if (config.nodeEnv === 'production' && config.allowCustomServers) {
+    throw new Error('ALLOW_CUSTOM_SERVERS=1 üretimde kullanılamaz. IMAP_HOST ve SMTP_HOST tanımlayın.');
+  }
   if (!config.allowCustomServers && (!config.imap.host || !config.smtp.host)) {
     throw new Error(
-      'IMAP_HOST ve SMTP_HOST tanımlı değil. Ya bunları .env dosyasına girin ya da ALLOW_CUSTOM_SERVERS=1 ile kullanıcıların sunucuyu giriş ekranında girmesine izin verin.',
+      'IMAP_HOST ve SMTP_HOST tanımlı değil. Bunları .env dosyasına girin.',
     );
   }
   if (config.redisUrl) {

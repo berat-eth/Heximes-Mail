@@ -89,10 +89,13 @@ export class Outbox {
     }
   }
 
-  close(): void {
+  /** Kapanışta geri alma süresi beklenmez: bekleyen iletiler hemen gönderilir, kaybolmaz. */
+  async close(): Promise<void> {
     for (const job of this.jobs.values()) {
       if (job.timer) clearTimeout(job.timer);
+      if (job.state === 'pending') void this.fire(job.id);
     }
-    this.jobs.clear();
+    const deadline = Date.now() + 40_000;
+    while (this.jobs.size > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
   }
 }

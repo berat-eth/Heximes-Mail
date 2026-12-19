@@ -78,7 +78,7 @@ export async function resolveCustomEndpoint(ep: ServerEndpoint, kind: 'imap' | '
   };
 }
 
-/** .env'deki yönetici tanımlı sunucular güvenilirdir; olduğu gibi kullanılır. */
+/** .env'deki yönetici tanımlı sunucular güvenilirdir; olduğu gibi kullanılır (TLS yine zorunlu). */
 export function trustedTarget(ep: ServerEndpoint): ConnectTarget {
-  return { host: ep.host, port: ep.port, secure: ep.secure, requireTLS: false };
+  return { host: ep.host, port: ep.port, secure: ep.secure, requireTLS: !ep.secure };
 }

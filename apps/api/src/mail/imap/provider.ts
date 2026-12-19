@@ -7,6 +7,7 @@ import {
   base64UrlDecode,
   base64UrlEncode,
   buildConversations,
+  counterpartOf,
   decodeConversationId,
   messageIdFromThreadKey,
   sanitizeFilename,
@@ -281,18 +282,21 @@ function summaryFromFetch(
   folderPath: string,
   validity: string,
   isDraft: boolean,
+  own: string,
 ): MessageSummary {
   const env = f.envelope;
   const flags = f.flags ?? new Set<string>();
   const subject = env?.subject ?? '';
   const messageId = env?.messageId || undefined;
+  const from = env?.from?.[0] ? toAddress(env.from[0].name, env.from[0].address) : toAddress(undefined, undefined);
+  const to = envelopeAddresses(env?.to);
   return {
     id: encodeMessageId(folderPath, validity, f.uid),
     folderId,
-    threadKey: threadKeyFor(subject, messageId, String(f.uid)),
+    threadKey: threadKeyFor(subject, messageId, String(f.uid), counterpartOf(own, from, to)),
     subject,
-    from: env?.from?.[0] ? toAddress(env.from[0].name, env.from[0].address) : toAddress(undefined, undefined),
-    to: envelopeAddresses(env?.to),
+    from,
+    to,
     date: dateToIso(env?.date ?? f.internalDate, new Date().toISOString()),
     preview: '',
     unread: !flags.has('\\Seen') && !isDraft,
@@ -311,6 +315,7 @@ function detailFromFetch(
   folderPath: string,
   validity: string,
   isDraft: boolean,
+  own: string,
 ): MessageDetail {
   const env = f.envelope;
   const flags = f.flags ?? new Set<string>();
@@ -319,6 +324,7 @@ function detailFromFetch(
   const fromList = parsed.from ? parsedAddresses([parsed.from]) : [];
   const from = fromList[0] ?? (env?.from?.[0] ? toAddress(env.from[0].name, env.from[0].address) : toAddress(undefined, undefined));
   const toList = parsedAddresses(parsed.to);
+  const to = toList.length > 0 ? toList : envelopeAddresses(env?.to);
   const ccList = parsedAddresses(parsed.cc);
   const bccList = parsedAddresses(parsed.bcc);
   const replyToList = parsedAddresses(parsed.replyTo);
@@ -329,10 +335,10 @@ function detailFromFetch(
   return {
     id: encodeMessageId(folderPath, validity, f.uid),
     folderId,
-    threadKey: threadKeyFor(subject, messageId, String(f.uid)),
+    threadKey: threadKeyFor(subject, messageId, String(f.uid), counterpartOf(own, from, to)),
     subject,
     from,
-    to: toList.length > 0 ? toList : envelopeAddresses(env?.to),
+    to,
     cc: ccList.length > 0 ? ccList : envelopeAddresses(env?.cc),
     bcc: bccList.length > 0 ? bccList : undefined,
     replyTo: replyToList.length > 0 ? replyToList : undefined,
@@ -391,6 +397,11 @@ function mailAddresses(list: Address[]): { name: string; address: string }[] {
 }
 
 /** "Kimden" başlığı: ad ayarlıysa "Ad <adres>", değilse yalnız adres. */
+/** Message-ID gönderenin alan adını taşır; uydurma alan adı spam puanını yükseltir. */
+function mailDomain(account: AccountCredentials): string {
+  return account.email.split('@')[1] ?? 'localhost';
+}
+
 function fromHeader(account: AccountCredentials, name?: string): SendMailOptions['from'] {
   const n = (name ?? '').trim();
   return n ? { name: n, address: account.email } : account.email;
@@ -543,14 +554,14 @@ export class ImapMailProvider implements MailProvider {
       const validity = uidValidityOf(client);
       const upper = upperUid ?? Number(mb.uidNext) - 1;
       if (!Number.isFinite(upper) || upper < 1) return { items: [], nextCursor: null };
-      const low = Math.max(1, upper - limit + 1);
-      const fetched = await client.fetchAll(`${low}:${upper}`, FETCH_SUMMARY, { uid: true });
-      if (fetched.length === 0) return { items: [], nextCursor: null };
+      // UID'ler arasında silinen iletilerden kalan boşluklar olur; aralık yerine var olan UID'ler sayfalanır.
+      const uids = ((await client.search({ all: true }, { uid: true })) || []).filter((u) => u <= upper).sort((a, b) => a - b);
+      const page = uids.slice(-limit);
+      if (page.length === 0) return { items: [], nextCursor: null };
+      const fetched = await client.fetchAll(page, FETCH_SUMMARY, { uid: true });
       const items = fetched
-        .filter((f) => f.uid >= low && f.uid <= upper)
-        .map((f) => summaryFromFetch(f, folderId, path, validity, isDraft));
-      const minUid = Math.min(...items.map((s) => decodeMessageId(s.id)?.uid ?? 0).filter((n) => n > 0));
-      return { items, nextCursor: minUid > 1 ? String(minUid - 1) : null };
+        .map((f) => summaryFromFetch(f, folderId, path, validity, isDraft, account.email));
+      return { items, nextCursor: uids.length > page.length ? String(page[0]! - 1) : null };
     });
   }
 
@@ -563,7 +574,7 @@ export class ImapMailProvider implements MailProvider {
 
     if (folderId === 'drafts') {
       const next = await this.newestSummaries(account, await this.ensureDraftsPath(account), 'drafts', opts.cursor ? Number(opts.cursor) : null, limit, true);
-      return paginateConversations(buildConversations(next.items), opts.cursor, limit);
+      return { items: buildConversations(next.items), nextCursor: next.nextCursor };
     }
 
     if (folderId === STARRED_FOLDER_ID) {
@@ -580,7 +591,7 @@ export class ImapMailProvider implements MailProvider {
           const recent = uids.slice(-100);
           const validity = uidValidityOf(client);
           const fetched = await client.fetchAll(recent, FETCH_SUMMARY, { uid: true });
-          return fetched.map((f) => summaryFromFetch(f, folderIdForPath, path, validity, folderIdForPath === 'drafts'));
+          return fetched.map((f) => summaryFromFetch(f, folderIdForPath, path, validity, folderIdForPath === 'drafts', account.email));
         });
         summaries.push(...rows);
       }
@@ -611,11 +622,12 @@ export class ImapMailProvider implements MailProvider {
     folderPath: string,
     folderId: string,
     isDraft: boolean,
+    own: string,
   ): Promise<MessageDetail | null> {
     const f = await client.fetchOne(String(uid), FETCH_FULL, { uid: true });
     if (!f || !f.source) return null;
     const parsed = await parseSource(f.source);
-    return detailFromFetch(f, parsed, folderId, folderPath, uidValidityOf(client), isDraft);
+    return detailFromFetch(f, parsed, folderId, folderPath, uidValidityOf(client), isDraft, own);
   }
 
   async getConversation(account: AccountCredentials, conversationId: string): Promise<ConversationDetail> {
@@ -659,14 +671,16 @@ export class ImapMailProvider implements MailProvider {
             const envs = await client.fetchAll(batch, { uid: true, envelope: true }, { uid: true });
             for (const e of envs) {
               const subject = e.envelope?.subject ?? '';
+              const sender = e.envelope?.from?.[0];
+              const party = counterpartOf(account.email, toAddress(sender?.name, sender?.address), envelopeAddresses(e.envelope?.to));
               // Listeyle aynı anahtar formülü (yedek: UID) — kesin eşleşme.
-              if (threadKeyFor(subject, e.envelope?.messageId, String(e.uid)) === threadKey) matching.push(e.uid);
+              if (threadKeyFor(subject, e.envelope?.messageId, String(e.uid), party) === threadKey) matching.push(e.uid);
             }
           }
           const out: MessageDetail[] = [];
           for (const uid of matching.sort((a, b) => a - b).slice(-30)) {
             if (found.length + out.length >= 30) break;
-            const detail = await this.fetchSourceDetail(client, uid, path, folderIdForPath, folderIdForPath === 'drafts');
+            const detail = await this.fetchSourceDetail(client, uid, path, folderIdForPath, folderIdForPath === 'drafts', account.email);
             if (!detail) continue;
             out.push(detail);
           }
@@ -691,7 +705,7 @@ export class ImapMailProvider implements MailProvider {
     const folderId = idForPath(d, decoded.folderPath);
     const detail = await this.manager.withMailbox(account, decoded.folderPath, true, async (client) => {
       checkValidity(client, decoded.uidValidity);
-      return this.fetchSourceDetail(client, decoded.uid, decoded.folderPath, folderId, folderId === 'drafts');
+      return this.fetchSourceDetail(client, decoded.uid, decoded.folderPath, folderId, folderId === 'drafts', account.email);
     });
     if (!detail) throw new MailError('NOT_FOUND', 'Posta bulunamadı.', 404);
     return detail;
@@ -740,7 +754,7 @@ export class ImapMailProvider implements MailProvider {
           const validity = uidValidityOf(client);
           const fetched = await client.fetchAll(recent, FETCH_SUMMARY, { uid: true });
           return fetched
-            .map((f) => summaryFromFetch(f, folderId, path, validity, folderId === 'drafts'))
+            .map((f) => summaryFromFetch(f, folderId, path, validity, folderId === 'drafts', account.email))
             .filter((s) => !query.hasAttachment || s.hasAttachments);
         });
         summaries.push(...rows);
@@ -866,7 +880,7 @@ export class ImapMailProvider implements MailProvider {
 
   async saveDraft(account: AccountCredentials, draft: DraftInput, attachments: ResolvedAttachment[]): Promise<{ id: string }> {
     const draftsPath = await this.ensureDraftsPath(account);
-    const localId = `<hp-taslak-${randomToken(9)}@heximes.local>`;
+    const localId = `<hp-taslak-${randomToken(9)}@${mailDomain(account)}>`;
     const mail: SendMailOptions = {
       from: fromHeader(account, draft.fromName),
       to: mailAddresses(draft.to),
@@ -918,7 +932,7 @@ export class ImapMailProvider implements MailProvider {
     attachments: ResolvedAttachment[],
     _mode: ComposeMode,
   ): Promise<{ messageId: string }> {
-    const messageId = `<hp-${randomToken(12)}@heximes.local>`;
+    const messageId = `<hp-${randomToken(12)}@${mailDomain(account)}>`;
     const mail: SendMailOptions = {
       from: fromHeader(account, message.fromName),
       to: mailAddresses(message.to),
@@ -1036,16 +1050,4 @@ export class ImapMailProvider implements MailProvider {
   async watch(account: AccountCredentials, listener: (event: MailEvent) => void): Promise<WatchHandle> {
     return this.manager.watch(account, listener);
   }
-}
-
-function paginateConversations(
-  all: ConversationSummary[],
-  cursor: string | null | undefined,
-  limit: number,
-): Page<ConversationSummary> {
-  const offset = cursor ? Math.max(0, Number.parseInt(cursor, 10) || 0) : 0;
-  return {
-    items: all.slice(offset, offset + limit),
-    nextCursor: offset + limit < all.length ? String(offset + limit) : null,
-  };
 }

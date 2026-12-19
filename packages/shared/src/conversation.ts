@@ -45,11 +45,23 @@ export function base64UrlDecode(value: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-/** İleti veya konuşma için kararlı anahtar: `s.<konu>` ya da `m.<messageId>`. */
-export function threadKeyFor(subject: string, messageId?: string, fallbackId = ''): string {
+/** Karşı taraf: ileti bizden çıktıysa ilk alıcı, değilse gönderen. Kendi adresimiz ortak katılımcı sayılmaz. */
+export function counterpartOf(own: string, from: Address, to: Address[]): string {
+  const me = own.trim().toLowerCase();
+  const sender = from.email.trim().toLowerCase();
+  if (sender !== me) return sender;
+  return to.map((a) => a.email.trim().toLowerCase()).find((e) => e && e !== me) ?? me;
+}
+
+/**
+ * İleti veya konuşma için kararlı anahtar: `s.<konu + karşı taraf>` ya da `m.<messageId>`.
+ * Karşı taraf anahtarda olmazsa aynı konuyu yazan iki farklı müşteri tek konuşmada görünür.
+ */
+export function threadKeyFor(subject: string, messageId?: string, fallbackId = '', party = ''): string {
   const normalized = normalizeSubject(subject);
   if (!EMPTY_SUBJECTS.has(normalized)) {
-    return `s.${base64UrlEncode(normalized.slice(0, MAX_KEY_SUBJECT))}`;
+    const base = normalized.slice(0, MAX_KEY_SUBJECT);
+    return `s.${base64UrlEncode(party ? `${base}\n${party}` : base)}`;
   }
   const id = (messageId ?? '').trim() || fallbackId || 'bos';
   return `m.${base64UrlEncode(id)}`;
@@ -58,7 +70,7 @@ export function threadKeyFor(subject: string, messageId?: string, fallbackId = '
 export function subjectFromThreadKey(threadKey: string): string | null {
   if (!threadKey.startsWith('s.')) return null;
   try {
-    return base64UrlDecode(threadKey.slice(2));
+    return base64UrlDecode(threadKey.slice(2)).split('\n')[0]!;
   } catch {
     return null;
   }
@@ -137,7 +149,7 @@ export function summarizeThread(messages: MessageSummary[], fixedThreadKey?: str
 export function buildConversations(messages: MessageSummary[]): ConversationSummary[] {
   const groups = new Map<string, MessageSummary[]>();
   for (const m of messages) {
-    const key = threadKeyFor(m.subject, m.messageId, m.id);
+    const key = m.threadKey || threadKeyFor(m.subject, m.messageId, m.id);
     const list = groups.get(key);
     if (list) list.push(m);
     else groups.set(key, [m]);

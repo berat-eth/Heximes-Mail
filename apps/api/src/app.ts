@@ -528,7 +528,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   };
 
   app.addHook('onClose', async () => {
-    outbox.close();
+    await outbox.close();
     for (const handle of watches.values()) {
       try {
         handle.close();
