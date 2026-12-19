@@ -418,7 +418,10 @@ em, i, .tiptap em, .tiptap i { font-family: var(--font); font-style: italic; fon
 .rail-item .rail-badge { background: transparent; color: inherit; font-size: 12px; font-weight: 700; padding: 0; min-width: 0; }
 .rail-item .rail-badge.muted { background: transparent; font-weight: 500; }
 .rail-group-head { padding: 12px 26px 6px; }
-.rail.collapsed .rail-item { padding: 0; margin: 0 8px; border-radius: 16px; justify-content: center; }
+.rail.collapsed .rail-item { width: auto; padding: 0; margin: 0 8px; border-radius: 16px; justify-content: center; }
+/* Dar menü: 56px düğme + iki yanda 8px boşluk. */
+@media (min-width: 640px) { .rail.collapsed { width: 72px; } .rail.collapsed .rail-group-head { width: auto; } }
+@media (min-width: 640px) and (pointer: coarse) { .rail-item { min-height: 44px; height: 44px; } }
 .rail-foot { border-top: 0; margin: 0; padding: 8px 0; }
 
 /* Ana alan: beyaz, yuvarlak köşeli kart */
@@ -513,3 +516,15 @@ em, i, .tiptap em, .tiptap i { font-family: var(--font); font-style: italic; fon
 /* Posta çerçevesi içeriğe göre boyutlanır (iç kaydırma yok) */
 .email-frame-wrap { width: 100%; overflow: hidden; border-radius: 8px; background: var(--paper-bg, #fff); }
 .email-frame-wrap .email-frame { display: block; max-width: none; }
+
+/* Dik tablet: ad ve adres gizlenir (menüde duruyor), yer arama kutusuna kalır. */
+@media (min-width: 640px) and (max-width: 899px) {
+  .topbar .brand-text, .topbar .account-email { display: none; }
+  .topbar .search-form { margin: 0; }
+}
+/* Telefon: yer arama kutusuna kalır. Tema Ayarlar'da, Yaz düğmesi alt gezinmede duruyor. */
+@media (max-width: 639px) {
+  .topbar .brand, .topbar .only-mobile-compose, .top-actions > .icon-btn.top-icon { display: none; }
+  .topbar .search-form .field { padding-left: 42px; }
+  .topbar .search-form .search-icon { left: 13px; }
+}
