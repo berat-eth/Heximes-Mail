@@ -1,0 +1,29 @@
+{
+  "name": "@heximes/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.1.6",
+    "@fastify/multipart": "^10.1.10",
+    "@fastify/static": "^11.0.0",
+    "@heximes/shared": "*",
+    "fastify": "^5.12.10",
+    "imapflow": "^1.7.8",
+    "ioredis": "^5.11.1",
+    "nodemailer": "^7.0.13",
+    "openpgp": "^6.3.3",
+    "postal-mime": "^4.2.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/nodemailer": "^7.0.12"
+  }
+}

@@ -1,0 +1,88 @@
+/* Heximes Mail tasarım belirteçleri — tüm renkler yalnızca burada tanımlanır. */
+:root {
+  /* Inter Variable gerçek italik kesimiyle yerelde sunulur (eğik taklit italik yerine). */
+  --font: "Inter Variable", "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --radius: 6px;
+  --radius-sm: 4px;
+  --row-h: 66px;
+  --font-size: 14px;
+  --pad: 12px;
+  --rail-w: 248px;
+
+  /* Açık tema varsayılanları */
+  --bg: #f7f9f8;
+  --surface: #ffffff;
+  --surface-2: #f0f3f1;
+  --surface-3: #e6ebe8;
+  --border: #dce4e0;
+  --border-strong: #c2cec8;
+  --ink: #16201c;
+  --ink-soft: #3d4b45;
+  --muted: #5b6b64;
+  --accent: #0e7c4a;
+  --accent-hover: #0b6a3f;
+  --accent-ink: #ffffff;
+  --accent-soft: #e2f1e9;
+  --accent-border: #b9dfcd;
+  --danger: #b3261e;
+  --danger-soft: #fbeae8;
+  --danger-border: #f1c4c0;
+  --selection: #d9ede3;
+  --focus: #0b6bcb;
+  --overlay: rgba(15, 23, 20, 0.42);
+  --shadow-sm: 0 1px 2px rgba(16, 24, 20, 0.06);
+  --shadow-md: 0 6px 24px rgba(16, 24, 20, 0.14);
+
+  /* Gelen posta her temada beyaz "kâğıt" üzerinde gösterilir. */
+  --paper-bg: #ffffff;
+  --paper-ink: #1f2a26;
+  --paper-muted: #66756e;
+  --paper-link: #0e6b45;
+  --warn-bg: #fff4d6;
+  --warn-ink: #5c4300;
+  --warn-border: #d9a400;
+}
+
+[data-theme="dark"] {
+  --bg: #14181a;
+  --surface: #1c2225;
+  --surface-2: #222a2d;
+  --surface-3: #2a3337;
+  --border: #2e383c;
+  --border-strong: #415056;
+  --ink: #e8edea;
+  --ink-soft: #c3cec9;
+  --muted: #9caca5;
+  --accent-soft: #173326;
+  --accent-border: #27553d;
+  --danger: #f3948b;
+  --danger-soft: #3b211f;
+  --danger-border: #5e302c;
+  --selection: #1f3a2d;
+  --focus: #7cb8ff;
+  --overlay: rgba(0, 0, 0, 0.58);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+
+/* Renk paletleri: açık tema */
+[data-palette="yesil"] { --accent: #0e7c4a; --accent-hover: #0b6a3f; --accent-soft: #e2f1e9; --accent-border: #b9dfcd; }
+[data-palette="mavi"] { --accent: #1d5fa8; --accent-hover: #184f8c; --accent-soft: #e4eef9; --accent-border: #bbd4ee; }
+[data-palette="lacivert"] { --accent: #2b3f73; --accent-hover: #22335f; --accent-soft: #e7eaf3; --accent-border: #c2cae0; }
+[data-palette="turuncu"] { --accent: #a8520a; --accent-hover: #8c4407; --accent-soft: #fbeee2; --accent-border: #edcfb2; }
+[data-palette="bordo"] { --accent: #8a2b3e; --accent-hover: #722332; --accent-soft: #f7e7ea; --accent-border: #e4bdc4; }
+[data-palette="notr"] { --accent: #46555f; --accent-hover: #37444d; --accent-soft: #eaeef0; --accent-border: #c6d0d5; }
+
+/* Renk paletleri: koyu tema */
+[data-theme="dark"] { --accent-ink: #0a1014; }
+[data-theme="dark"][data-palette="yesil"] { --accent: #3db57e; --accent-hover: #4fc48e; --accent-soft: #173326; --accent-border: #27553d; }
+[data-theme="dark"][data-palette="mavi"] { --accent: #74b3f0; --accent-hover: #8cc2f5; --accent-soft: #16283c; --accent-border: #2a4666; }
+[data-theme="dark"][data-palette="lacivert"] { --accent: #93a8e0; --accent-hover: #a7b9ea; --accent-soft: #1c2438; --accent-border: #34405f; }
+[data-theme="dark"][data-palette="turuncu"] { --accent: #ee9a4d; --accent-hover: #f4ab68; --accent-soft: #3a2716; --accent-border: #634322; }
+[data-theme="dark"][data-palette="bordo"] { --accent: #e58ba0; --accent-hover: #eda3b4; --accent-soft: #371a22; --accent-border: #5c2f3b; }
+[data-theme="dark"][data-palette="notr"] { --accent: #a9b7bf; --accent-hover: #bcc8ce; --accent-soft: #252e32; --accent-border: #3d4a51; }
+
+/* Yoğunluk */
+[data-density="rahat"] { --row-h: 78px; --font-size: 15px; --pad: 14px; }
+[data-density="normal"] { --row-h: 66px; --font-size: 14px; --pad: 12px; }
+[data-density="siki"] { --row-h: 52px; --font-size: 13px; --pad: 8px; }

@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "Heximes Mail",
+  "short_name": "Heximes Mail",
+  "description": "Heximes Mail — sakin ve güvenli web posta istemcisi",
+  "lang": "tr",
+  "dir": "ltr",
+  "start_url": "/posta?folder=inbox",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F7F9F8",
+  "theme_color": "#0E7C4A",
+  "categories": ["productivity", "business"],
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    {
+      "name": "Gelen Kutusu",
+      "url": "/posta?folder=inbox",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Ayarlar",
+      "url": "/ayarlar",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}
