@@ -5,7 +5,7 @@ import { getApi, useAccountSummaries, useAccounts } from '../lib/accounts';
 import { errorMessage } from '../lib/api';
 import { formatListDate, senderName } from '../lib/format';
 import { useGo } from '../lib/nav';
-import { AccountDot, EmptyState, SkeletonRows, Spinner } from './ui';
+import { AccountDot, EmptyState, LabelChip, SkeletonRows, Spinner } from './ui';
 import { rowFromLabel } from './ConversationList';
 
 interface AccountInbox {
@@ -175,7 +175,10 @@ export function UnifiedInbox() {
                         <span className="row-from">{from || senderName(item.latest.from)}</span>
                         <span className="row-date">{formatListDate(item.latestDate)}</span>
                       </div>
-                      <div className="row-subject">{item.subject || '(Konu yok)'}</div>
+                      <div className="row-subject">
+                        <LabelChip conv={item} />
+                        {item.subject || '(Konu yok)'}
+                      </div>
                       <div className="row-preview acct-tag">
                         <AccountDot color={color} name={account.email} size="sm" />
                         <span>{account.email}</span>

@@ -14,6 +14,8 @@ import {
   ACCOUNT_COLORS,
   LIMITS,
   MAX_ACCOUNTS,
+  STARRED_FOLDER_ID,
+  labelOfFolder,
   hasHeaderBreak,
   isValidEmail,
   normalizeEmail,
@@ -1061,6 +1063,9 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   app.post('/api/messages/move', { preHandler: activePre }, async (request) => {
     const account = await accountFor(request);
     const body = moveSchema.parse(request.body ?? {});
+    if (body.folderId === STARRED_FOLDER_ID || labelOfFolder(body.folderId)) {
+      throw errors.badRequest('Sanal klasöre taşıma yapılamaz.');
+    }
     await provider.move(account, body.ids, body.folderId);
     return { ok: true, count: body.ids.length };
   });

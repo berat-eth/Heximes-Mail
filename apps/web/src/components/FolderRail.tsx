@@ -38,6 +38,8 @@ function folderIcon(f: FolderType): ReactNode {
       return <Archive size={16} aria-hidden="true" />;
     case 'spam':
       return <ShieldAlert size={16} aria-hidden="true" />;
+    case 'label':
+      return f.id === '__iade__' ? <RotateCcw size={16} aria-hidden="true" /> : <Package size={16} aria-hidden="true" />;
     case 'trash':
       return <Trash2 size={16} aria-hidden="true" />;
     default: {

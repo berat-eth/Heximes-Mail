@@ -23,6 +23,10 @@
   --accent-hover: #0b6a3f;
   --accent-ink: #ffffff;
   --accent-soft: #e2f1e9;
+  --chip-siparis-bg: #e4eef9;
+  --chip-siparis-ink: #184f8c;
+  --chip-iade-bg: #fbeee2;
+  --chip-iade-ink: #8c4407;
   --accent-border: #b9dfcd;
   --danger: #b3261e;
   --danger-soft: #fbeae8;
@@ -65,6 +69,10 @@
   --ink-soft: #c3cec9;
   --muted: #9caca5;
   --accent-soft: #173326;
+  --chip-siparis-bg: #16283c;
+  --chip-siparis-ink: #8cc2f5;
+  --chip-iade-bg: #3a2716;
+  --chip-iade-ink: #f4ab68;
   --accent-border: #27553d;
   --danger: #f3948b;
   --danger-soft: #3b211f;

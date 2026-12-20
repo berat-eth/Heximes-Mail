@@ -9,6 +9,7 @@ export const STARRED_FOLDER_ID = '__starred__';
 export type FolderKind =
   | 'inbox'
   | 'starred'
+  | 'label'
   | 'drafts'
   | 'sent'
   | 'archive'

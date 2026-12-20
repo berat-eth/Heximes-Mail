@@ -61,6 +61,7 @@ import {
   MenuButton,
   Resizer,
   Spinner,
+  LabelChip,
 } from './ui';
 
 export interface ReadingPaneProps {
@@ -1202,7 +1203,10 @@ export function ReadingPane({
         <div className="reading-body">
           <div className="reading-inner">
             <header className="thread-head">
-              <h1 className="thread-subject">{detail.subject || '(Konu yok)'}</h1>
+              <h1 className="thread-subject">
+                <LabelChip conv={detail} />
+                {detail.subject || '(Konu yok)'}
+              </h1>
               <div className="thread-meta">
                 <span className="thread-chip">
                   <MailIcon size={13} aria-hidden="true" />

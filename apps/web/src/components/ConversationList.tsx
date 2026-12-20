@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   STARRED_FOLDER_ID,
+  labelOfFolder,
   type ConversationSummary,
   type Folder,
   type MessageSummary,
@@ -29,7 +30,7 @@ import { useGo } from '../lib/nav';
 import { usePrefs, type Density } from '../lib/prefs';
 import { useFolders, type MailSearch } from '../lib/queries';
 import { useToast } from '../lib/toast';
-import { Avatar, EmptyState, ErrorBanner, MenuButton, SkeletonRows, Spinner } from './ui';
+import { Avatar, EmptyState, LabelChip, ErrorBanner, MenuButton, SkeletonRows, Spinner } from './ui';
 
 type SelectFilter = 'all' | 'none' | 'read' | 'unread' | 'starred' | 'unstarred';
 const SELECT_FILTERS: { key: SelectFilter; label: string }[] = [
@@ -172,6 +173,7 @@ function VirtualRows({
                   <span className="gm-text">
                     <span className="gm-subject">
                       {latest.isDraft ? <span className="gm-draft">Taslak</span> : null}
+                      <LabelChip conv={conv} />
                       {conv.subject || '(Konu yok)'}
                     </span>
                     {latest.preview ? <span className="gm-preview"> – {latest.preview}</span> : null}
@@ -257,6 +259,7 @@ function VirtualRows({
                   </div>
                   <div className="row-subject">
                     {latest.isDraft ? 'Taslak: ' : ''}
+                    <LabelChip conv={conv} />
                     {conv.subject || '(Konu yok)'}
                   </div>
                   <div className="row-preview">{latest.preview || '\u00a0'}</div>
@@ -365,7 +368,7 @@ function SearchFilters({
           <select id="f-folder" className="field" value={folder} onChange={(e) => setFolder(e.target.value)}>
             <option value="all">Tüm klasörler</option>
             {folders
-              .filter((f) => f.id !== STARRED_FOLDER_ID && f.kind !== 'starred')
+              .filter((f) => f.id !== STARRED_FOLDER_ID && f.kind !== 'starred' && f.kind !== 'label')
               .map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.name}
@@ -540,6 +543,7 @@ export function ConversationList({
         (f) =>
           f.id !== folderId &&
           f.id !== STARRED_FOLDER_ID &&
+          !(f.id === 'inbox' && labelOfFolder(folderId)) &&
           (f.kind === 'inbox' || f.kind === 'archive' || f.kind === 'custom'),
       ),
     [folders, folderId],
@@ -770,7 +774,11 @@ export function ConversationList({
                     ? 'Çöp kutusu boş'
                     : folderId === 'archive'
                       ? 'Arşiv boş'
-                      : 'Bu klasörde posta yok'
+                      : folderId === '__siparis__'
+                        ? 'Sipariş konulu posta yok'
+                        : folderId === '__iade__'
+                          ? 'İade konulu posta yok'
+                          : 'Bu klasörde posta yok'
             }
             text="Yeni posta geldiğinde burada görünür."
           >

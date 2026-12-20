@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { CircleAlert, LoaderCircle, MoreHorizontal, RefreshCw, X } from 'lucide-react';
+import { labelForSubject, type ConversationSummary } from '@heximes/shared';
 import { errorMessage } from '../lib/api';
 
 /** Sürüklenerek genişlik ayarlayan ayırıcı. direction=1: sağa sürüklemek genişletir, -1: sola sürüklemek genişletir. */
@@ -274,4 +275,14 @@ export function AccountDot({ color, name, size = 'md' }: { color: number; name: 
       {initial}
     </span>
   );
+}
+
+const LABEL_TEXT = { siparis: 'Sipariş', iade: 'İade' } as const;
+
+/** Konudan kendiliğinden etiket çipi (postalar taşınmaz). Giden/taslak/çöp/spam konuşmalarında gösterilmez. */
+export function LabelChip({ conv }: { conv: Pick<ConversationSummary, 'subject' | 'latest'> }) {
+  const folder = conv.latest.folderId;
+  if (folder !== 'inbox' && folder !== 'archive') return null;
+  const label = labelForSubject(conv.subject);
+  return label ? <span className={`label-chip ${label}`}>{LABEL_TEXT[label]}</span> : null;
 }

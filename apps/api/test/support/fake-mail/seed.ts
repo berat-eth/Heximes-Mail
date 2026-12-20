@@ -1,4 +1,4 @@
-import { STARRED_FOLDER_ID, escapeHtml, type Address, type FolderKind } from '@heximes/shared';
+import { LABEL_FOLDERS, STARRED_FOLDER_ID, escapeHtml, type Address, type FolderKind } from '@heximes/shared';
 import { FAKE_CUSTOMERS } from '../fake-commerce';
 import { invoicePdf, sampleCsv, sampleText, tinyPng } from './samples';
 
@@ -59,11 +59,12 @@ export const FAKE_FOLDERS: { id: string; name: string; kind: FolderKind; group: 
   { id: STARRED_FOLDER_ID, name: 'Yıldızlı', kind: 'starred', group: 'Posta' },
   { id: 'drafts', name: 'Taslak', kind: 'drafts', group: 'Posta' },
   { id: 'sent', name: 'Gönderilen', kind: 'sent', group: 'Posta' },
+  ...LABEL_FOLDERS.map((f) => ({ id: f.id, name: f.name, kind: 'label' as const, group: 'Etiketler' })),
   { id: 'archive', name: 'Arşiv', kind: 'archive', group: 'Diğer' },
   { id: 'spam', name: 'Spam', kind: 'spam', group: 'Diğer' },
   { id: 'trash', name: 'Çöp', kind: 'trash', group: 'Diğer' },
-  { id: 'siparisler', name: 'Siparişler', kind: 'custom', group: 'Klasörlerim' },
-  { id: 'iadeler', name: 'İadeler', kind: 'custom', group: 'Klasörlerim' },
+  { id: 'siparisler', name: 'Toptan', kind: 'custom', group: 'Klasörlerim' },
+  { id: 'iadeler', name: 'Arşiv 2025', kind: 'custom', group: 'Klasörlerim' },
   { id: 'faturalar', name: 'Faturalar', kind: 'custom', group: 'Klasörlerim' },
 ];
 

@@ -3,12 +3,15 @@ import MimeNode from 'nodemailer/lib/mime-node/index.js';
 import type { FetchMessageObject, ImapFlow, ListResponse, MessageStructureObject } from 'imapflow';
 import PostalMime from 'postal-mime';
 import {
+  LABEL_FOLDERS,
   STARRED_FOLDER_ID,
   base64UrlDecode,
   base64UrlEncode,
   buildConversations,
   counterpartOf,
   decodeConversationId,
+  labelForSubject,
+  labelOfFolder,
   messageIdFromThreadKey,
   sanitizeFilename,
   subjectFromThreadKey,
@@ -163,6 +166,7 @@ function idForPath(d: Discovered, path: string): string {
 }
 
 function pathForFolderId(d: Discovered, folderId: string): string | null {
+  if (folderId === STARRED_FOLDER_ID || labelOfFolder(folderId)) return null;
   if (folderId === 'inbox') return d.byKind.inbox ?? INBOX;
   if ((SPECIAL_KINDS as string[]).includes(folderId)) return d.byKind[folderId as SpecialKind] ?? null;
   return folderId;
@@ -538,7 +542,28 @@ export class ImapMailProvider implements MailProvider {
 
   // ---- klasörler ----
   async listFolders(account: AccountCredentials): Promise<Folder[]> {
-    return this.manager.withClient(account, async (client) => (await discover(client)).folders);
+    const { folders, byKind } = await this.manager.withClient(account, (client) => discover(client));
+    if (!folders.some((f) => f.id === 'inbox')) return folders;
+    // Etiket sayımı yalnız burada yapılır (discover iç çağrılarda çok kullanılır); hata klasörleri düşürmez.
+    const unread: Record<string, number> = {};
+    try {
+      await this.manager.withMailbox(account, byKind.inbox ?? INBOX, true, async (client) => {
+        if (!client.mailbox) return;
+        const uids = (await client.search({ seen: false }, { uid: true })) || [];
+        if (uids.length === 0) return;
+        for (const f of await client.fetchAll(uids.slice(-300), { uid: true, envelope: true }, { uid: true })) {
+          const l = labelForSubject(f.envelope?.subject ?? '');
+          if (l) unread[l] = (unread[l] ?? 0) + 1;
+        }
+      });
+    } catch {
+      // Sayım başarısızsa etiketler 0 okunmamışla görünür.
+    }
+    const labels: Folder[] = LABEL_FOLDERS.map((f) => ({
+      id: f.id, name: f.name, kind: 'label', group: 'Etiketler', unread: unread[f.label] ?? 0, total: 0,
+    }));
+    const at = folders.reduce((n, f, i) => (f.group === 'Posta' ? i + 1 : n), 0);
+    return [...folders.slice(0, at), ...labels, ...folders.slice(at)];
   }
 
   private async newestSummaries(
@@ -597,6 +622,34 @@ export class ImapMailProvider implements MailProvider {
         summaries.push(...rows);
       }
       const all = buildConversations(summaries);
+      return { items: all.slice(offset, offset + limit), nextCursor: offset + limit < all.length ? String(offset + limit) : null };
+    }
+
+    const labelWanted = labelOfFolder(folderId);
+    if (labelWanted) {
+      const offset = opts.cursor ? Math.max(0, Number.parseInt(opts.cursor, 10) || 0) : 0;
+      const d = await this.manager.withClient(account, (client) => discover(client));
+      const path = d.byKind.inbox ?? INBOX;
+      const rows = await this.manager.withMailbox(account, path, true, async (client) => {
+        if (!client.mailbox) return [] as MessageSummary[];
+        const recent = await recentUids(client, 1000);
+        if (recent.length === 0) return [] as MessageSummary[];
+        const hit: number[] = [];
+        for (const batch of chunk(recent, 200)) {
+          for (const e of await client.fetchAll(batch, { uid: true, envelope: true }, { uid: true })) {
+            if (labelForSubject(e.envelope?.subject ?? '') === labelWanted) hit.push(e.uid);
+          }
+        }
+        if (hit.length === 0) return [] as MessageSummary[];
+        const validity = uidValidityOf(client);
+        const out: MessageSummary[] = [];
+        for (const batch of chunk(hit, 200)) {
+          const fetched = await client.fetchAll(batch, FETCH_SUMMARY, { uid: true });
+          out.push(...fetched.map((f) => summaryFromFetch(f, 'inbox', path, validity, false, account.email)));
+        }
+        return out;
+      });
+      const all = buildConversations(rows);
       return { items: all.slice(offset, offset + limit), nextCursor: offset + limit < all.length ? String(offset + limit) : null };
     }
 
@@ -821,6 +874,9 @@ export class ImapMailProvider implements MailProvider {
   }
 
   async move(account: AccountCredentials, ids: string[], folderId: string): Promise<void> {
+    if (folderId === STARRED_FOLDER_ID || labelOfFolder(folderId)) {
+      throw new MailError('BAD_REQUEST', 'Sanal klasöre taşıma yapılamaz.', 400);
+    }
     const d = await this.manager.withClient(account, (client) => discover(client));
     if (folderId === 'inbox') {
       await this.moveTo(account, ids, { path: d.byKind.inbox ?? INBOX });

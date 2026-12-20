@@ -1,6 +1,7 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import {
   STARRED_FOLDER_ID,
+  labelOfFolder,
   type ConversationDetail,
   type ConversationSummary,
 } from '@heximes/shared';
@@ -123,7 +124,7 @@ export async function applyBulk(
   const messageIds: string[] = [];
 
   if (action === 'archive' || action === 'trash' || action === 'move') {
-    const scope = folderId === STARRED_FOLDER_ID ? 'inbox' : folderId;
+    const scope = folderId === STARRED_FOLDER_ID || labelOfFolder(folderId) ? 'inbox' : folderId;
     for (const conv of convs) {
       if (conv.latest.isDraft) {
         messageIds.push(conv.latest.id);

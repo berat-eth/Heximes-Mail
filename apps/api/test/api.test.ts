@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { encodeConversationId, threadKeyFor } from '@heximes/shared';
+import { encodeConversationId, labelForSubject, threadKeyFor } from '@heximes/shared';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import * as openpgp from 'openpgp';
 import { buildApp } from '../src/app';
@@ -367,7 +367,7 @@ describe('Heximes Mail API', () => {
       const folders = await app.inject({ method: 'GET', url: '/api/folders', headers: { cookie: info.cookie } });
       expect(folders.statusCode).toBe(200);
       const names = (folders.json().items as { name: string }[]).map((f) => f.name);
-      expect(names).toEqual(expect.arrayContaining(['Gelen', 'Yıldızlı', 'Taslak', 'Gönderilen', 'Arşiv', 'Spam', 'Çöp', 'Siparişler', 'İadeler', 'Faturalar']));
+      expect(names).toEqual(expect.arrayContaining(['Gelen', 'Yıldızlı', 'Taslak', 'Gönderilen', 'Arşiv', 'Spam', 'Çöp', 'Siparişler', 'İadeler', 'Toptan', 'Arşiv 2025', 'Faturalar']));
 
       const list = await app.inject({ method: 'GET', url: '/api/conversations?folder=inbox', headers: { cookie: info.cookie } });
       expect(list.statusCode).toBe(200);
@@ -378,6 +378,41 @@ describe('Heximes Mail API', () => {
       const conv = await app.inject({ method: 'GET', url: `/api/conversations/${encodeURIComponent(items[0]!.id)}`, headers: { cookie: info.cookie } });
       expect(conv.statusCode).toBe(200);
       expect(conv.json().messages.length).toBeGreaterThan(0);
+    });
+
+    it('Siparişler ve İadeler sanal etiket klasörleri yalnız etiketlileri döndürür', async () => {
+      const folders = await app.inject({ method: 'GET', url: '/api/folders', headers: { cookie: info.cookie } });
+      const items = folders.json().items as { id: string; kind: string; group: string }[];
+      const ids = items.map((f) => f.id);
+      expect(ids.indexOf('__siparis__')).toBe(ids.indexOf('sent') + 1);
+      expect(items.find((f) => f.id === '__iade__')).toMatchObject({ kind: 'label', group: 'Etiketler' });
+
+      for (const [folder, label] of [['__siparis__', 'siparis'], ['__iade__', 'iade']] as const) {
+        const first = await app.inject({ method: 'GET', url: `/api/conversations?folder=${folder}&limit=5`, headers: { cookie: info.cookie } });
+        expect(first.statusCode).toBe(200);
+        const page = first.json() as { items: { id: string; subject: string; folderId: string }[]; nextCursor: string | null };
+        expect(page.items.length).toBe(5);
+        expect(page.nextCursor).toBeTruthy();
+        expect(page.items.every((c) => labelForSubject(c.subject) === label && c.folderId === 'inbox')).toBe(true);
+        const second = await app.inject({ method: 'GET', url: `/api/conversations?folder=${folder}&limit=5&cursor=${page.nextCursor}`, headers: { cookie: info.cookie } });
+        const next = second.json().items as { id: string; subject: string }[];
+        expect(next.length).toBeGreaterThan(0);
+        expect(next.some((c) => page.items.some((p) => p.id === c.id))).toBe(false);
+        expect(next.every((c) => labelForSubject(c.subject) === label)).toBe(true);
+
+        const conv = await app.inject({ method: 'GET', url: `/api/conversations/${encodeURIComponent(page.items[0]!.id)}`, headers: { cookie: info.cookie } });
+        expect(conv.statusCode).toBe(200);
+        expect(conv.json().messages.length).toBeGreaterThan(0);
+      }
+    });
+
+    it('sanal klasör taşıma hedefi olarak reddedilir', async () => {
+      const list = await app.inject({ method: 'GET', url: '/api/conversations?folder=inbox', headers: { cookie: info.cookie } });
+      const target = (list.json().items as { latest: { id: string } }[])[0]!.latest.id;
+      for (const folderId of ['__siparis__', '__iade__', '__starred__']) {
+        const res = await app.inject({ method: 'POST', url: '/api/messages/move', headers: mutHeaders(info), payload: { ids: [target], folderId } });
+        expect(res.statusCode).toBe(400);
+      }
     });
 
     it('başka kullanıcının iletisine erişim reddedilir', async () => {

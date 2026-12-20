@@ -447,6 +447,10 @@ em, i, .tiptap em, .tiptap i { font-family: var(--font); font-style: italic; fon
 .gm-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gm-subject { color: var(--ink); }
 .gm-preview { color: var(--muted); }
+.label-chip { display: inline-block; flex-shrink: 0; margin-right: 6px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 600; line-height: 16px; vertical-align: 1px; white-space: nowrap; }
+.label-chip.siparis { background: var(--chip-siparis-bg); color: var(--chip-siparis-ink); }
+.label-chip.iade { background: var(--chip-iade-bg); color: var(--chip-iade-ink); }
+.thread-subject .label-chip { font-size: 12px; line-height: 20px; vertical-align: 3px; }
 .gm-draft { color: var(--danger); margin-right: 6px; font-weight: 600; }
 .gm-row.unread .gm-from, .gm-row.unread .gm-subject, .gm-row.unread .gm-date { font-weight: 700; color: var(--ink); }
 .gm-attach { flex-shrink: 0; color: var(--muted); display: inline-flex; padding: 0 8px; }

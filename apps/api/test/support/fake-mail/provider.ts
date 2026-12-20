@@ -1,5 +1,7 @@
 import {
   STARRED_FOLDER_ID,
+  labelForSubject,
+  labelOfFolder,
   buildConversations,
   decodeConversationId,
   summarizeThread,
@@ -203,6 +205,8 @@ export class FakeMailProvider implements MailProvider {
         (m) => m.flagged && !m.draft && m.folderId !== 'trash' && m.folderId !== 'spam',
       );
     }
+    const label = labelOfFolder(folderId);
+    if (label) return acct.messages.filter((m) => m.folderId === 'inbox' && labelForSubject(m.subject) === label);
     return acct.messages.filter((m) => m.folderId === folderId);
   }
 
@@ -319,7 +323,7 @@ export class FakeMailProvider implements MailProvider {
 
   async move(account: AccountCredentials, ids: string[], folderId: string): Promise<void> {
     const acct = this.account(account.email);
-    if (!FAKE_FOLDERS.some((f) => f.id === folderId && f.kind !== 'starred')) {
+    if (!FAKE_FOLDERS.some((f) => f.id === folderId && f.kind !== 'starred' && f.kind !== 'label')) {
       throw new MailError('NOT_FOUND', 'Hedef klasör bulunamadı.', 404);
     }
     let touched = 0;
